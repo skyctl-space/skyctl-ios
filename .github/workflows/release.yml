@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 env:
-  BUNDLE_ID: local.skyctl.mobile
+  BUNDLE_ID: space.skyctl.app
   SCHEME: SkyCtl
 
 jobs:

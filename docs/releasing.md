@@ -48,7 +48,7 @@ Settings, Secrets and variables, Actions, repository secrets:
 
 How to create each (the Apple Developer account holder does this):
 
-1. **App record.** In App Store Connect, My Apps, add an app with the bundle id `local.skyctl.mobile` (register
+1. **App record.** In App Store Connect, My Apps, add an app with the bundle id `space.skyctl.app` (register
    the identifier first under Certificates, Identifiers & Profiles, Identifiers). Changing the bundle id later
    makes a different app.
 2. **API key.** App Store Connect, Users and Access, Integrations, App Store Connect API, generate a key with the
