@@ -1,10 +1,20 @@
 import SwiftUI
 import WebKit
 
+/// A page that takes too much memory is stopped by iOS and loaded again, but not for ever.
+struct CrashCount {
+    private var times: [Date] = []
+    /// Counts one more: the third within a minute is one too many.
+    mutating func tooMany(at now: Date) -> Bool {
+        times = times.filter { now.timeIntervalSince($0) < 60 } + [now]
+        return times.count >= 3
+    }
+}
+
 /// One open box: finds the address that answers, puts the relay in front of plain http, and holds the web view.
 @MainActor
 final class BoxSession: NSObject, ObservableObject {
-    enum Phase { case connecting, open(SavedAddress), failed([Failure]) }
+    enum Phase { case connecting, open(SavedAddress), failed([Failure]), stopped }
     enum Download { case running(WKDownload, String), done(URL), failed(String) }
     /// An address the box itself told an admin about, offered to be remembered.
     struct Offer: Identifiable { let url: URL; var id: URL { url } }
@@ -12,6 +22,8 @@ final class BoxSession: NSObject, ObservableObject {
     @Published private(set) var phase = Phase.connecting
     @Published private(set) var web: WKWebView?
     @Published var download: Download?
+    /// Why another download was refused while one is running.
+    @Published var refused: String?
     @Published var offer: Offer?
     @Published var question: Question?
     struct Question { let text: String; let cancels: Bool; let answer: (Bool) -> Void }
@@ -24,11 +36,15 @@ final class BoxSession: NSObject, ObservableObject {
     /// Asked once: a "No" is kept, by address.
     private var declined: [String] { UserDefaults.standard.stringArray(forKey: "declined") ?? [] }
     private var work: Task<Void, Never>?
+    private var crashes = CrashCount()
+    /// Shows an address in the browser.
+    var openOutside: (URL) -> Void = { UIApplication.shared.open($0) }
 
     init(boxID: String, store: BoxStore, pairing: String? = nil) { (self.boxID, self.store, self.pairing) = (boxID, store, pairing) }
 
     func connect() {
         work?.cancel()
+        crashes = CrashCount()
         phase = .connecting
         closePage()
         work = Task {
@@ -95,6 +111,7 @@ final class BoxSession: NSObject, ObservableObject {
 
     private func closePage() {
         if case .running(let d, _) = download { d.cancel(); download = nil }
+        refused = nil
         question?.answer(false)
         question = nil
         web?.stopLoading()
@@ -150,13 +167,22 @@ extension BoxSession: WKNavigationDelegate, WKUIDelegate {
         phase = .failed([Failure(url: a.url, reason: e.localizedDescription)])
     }
 
-    func webViewWebContentProcessDidTerminate(_ w: WKWebView) { w.reload() }
+    func webViewWebContentProcessDidTerminate(_ w: WKWebView) {
+        guard w === web else { return }
+        if crashes.tooMany(at: .now) { closePage(); phase = .stopped } else { w.reload() }
+    }
 
     func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard let u = a.request.url else { return .cancel }
-        if ["about", "blob", "data"].contains(u.scheme) { return a.shouldPerformDownload ? .download : .allow }
-        if isOurs(u) { return a.shouldPerformDownload ? .download : .allow }
-        outside(u)
+        if a.shouldPerformDownload, isOurs(u) || ["blob", "data"].contains(u.scheme) { return .download }
+        // a new window: WebKit asks for one only after a tap, and `createWebViewWith` decides where it goes
+        guard let frame = a.targetFrame else { return .allow }
+        if isOurs(u) || u.scheme == "about" { return .allow }
+        if !frame.isMainFrame { return ["blob", "data"].contains(u.scheme) ? .allow : .cancel }
+        // A few buttons of the page lead away in the same window (its Secure address). A script can do that too, without a tap, so the person is asked.
+        if ["https", "http"].contains(u.scheme), question == nil {
+            Task { if await ask(String(localized: "Open \(u.host() ?? "") in your browser?"), cancels: true) { outside(u) } }
+        }
         return .cancel
     }
 
@@ -170,7 +196,7 @@ extension BoxSession: WKNavigationDelegate, WKUIDelegate {
         return nil
     }
 
-    private func outside(_ u: URL) { if u.scheme == "https" || u.scheme == "http" { UIApplication.shared.open(u) } }
+    private func outside(_ u: URL) { if u.scheme == "https" || u.scheme == "http" { openOutside(u) } }
 
     func webView(_ w: WKWebView, runJavaScriptAlertPanelWithMessage m: String, initiatedByFrame f: WKFrameInfo) async { _ = await ask(m, cancels: false) }
     func webView(_ w: WKWebView, runJavaScriptConfirmPanelWithMessage m: String, initiatedByFrame f: WKFrameInfo) async -> Bool { await ask(m, cancels: true) }
@@ -190,7 +216,7 @@ extension BoxSession: WKDownloadDelegate {
     func webView(_ w: WKWebView, navigationResponse r: WKNavigationResponse, didBecome d: WKDownload) { d.delegate = self }
 
     func download(_ d: WKDownload, decideDestinationUsing r: URLResponse, suggestedFilename: String) async -> URL? {
-        if case .running = download { download = .failed(String(localized: "One download at a time: wait for the other to end.")); return nil }
+        if case .running = download { refused = String(localized: "One download at a time: wait for the other to end."); return nil }
         let name = (suggestedFilename as NSString).lastPathComponent
         let free = (try? Self.downloads.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage ?? .max
         if r.expectedContentLength > free - 200_000_000 {

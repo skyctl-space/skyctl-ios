@@ -13,7 +13,7 @@ xcodebuild -project SkyCtl.xcodeproj -scheme SkyCtl -destination 'platform=iOS S
 
 ## Status
 
-Tried in the iPhone and iPad simulators only (iOS 27.2). Not tried yet: real devices, iOS 17, scanning a QR code, downloads and signing in with a password.
+Works on a real iPhone (16 Pro Max) and in the iPhone and iPad simulators (iOS 27.2). Not tried yet: a real iPad, iOS 17, scanning a QR code, downloads and signing in with a password.
 
 ## Why the app has a relay
 

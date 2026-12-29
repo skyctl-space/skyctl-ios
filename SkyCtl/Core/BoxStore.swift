@@ -9,10 +9,31 @@ struct SavedAddress: Codable, Identifiable, Hashable {
     var kind: AddressKind { BoxAddress.kind(of: url) }
 }
 
+extension SavedAddress {
+    /// A key that a file does not have gets its default, so a file of another version of the app is still read.
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        self.init(id: try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID(), url: try c.decode(URL.self, forKey: .url), relayPort: try? c.decodeIfPresent(UInt16.self, forKey: .relayPort))
+    }
+}
+
 struct SavedBox: Codable, Identifiable, Hashable {
     let id: String
     var name: String
     var addresses: [SavedAddress]
+}
+
+/// The file: a version, and the boxes. The first builds wrote the bare list.
+private struct BoxFile: Codable {
+    var version = 1
+    let boxes: [Entry]
+    /// One box, or nil for one that cannot be read: it must not take the others with it.
+    struct Entry: Codable {
+        let box: SavedBox?
+        init(_ b: SavedBox) { box = b }
+        init(from d: Decoder) { box = try? SavedBox(from: d) }
+        func encode(to e: Encoder) throws { try box.encode(to: e) }
+    }
 }
 
 /// The remembered boxes, in one small file. No password, key or pairing code is ever in it.
@@ -21,16 +42,22 @@ final class BoxStore: ObservableObject {
     @Published private(set) var boxes: [SavedBox] = []
     /// Set when the file could not be written: the person would otherwise lose boxes without knowing.
     @Published var problem: String?
+    /// False when something in the file could not be read: what belongs to no known box may then still belong to a lost one.
+    private(set) var readWhole = true
     private let file: URL
 
     init(file: URL = URL.applicationSupportDirectory.appending(path: "boxes.json")) {
         self.file = file
         guard let data = try? Data(contentsOf: file) else { return }
-        do { boxes = try JSONDecoder().decode([SavedBox].self, from: data) } catch {
-            // keep the unreadable file beside the new one
-            try? FileManager.default.moveItem(at: file, to: file.appendingPathExtension("damaged-\(Int(Date().timeIntervalSince1970))"))
-            problem = String(localized: "The list of saved boxes could not be read, so it starts empty.")
-        }
+        let json = JSONDecoder()
+        let entries = (try? json.decode(BoxFile.self, from: data))?.boxes ?? (try? json.decode([BoxFile.Entry].self, from: data))
+        boxes = entries?.compactMap(\.box) ?? []
+        if boxes.count == entries?.count { return }
+        // keep the file as it was beside the new one
+        readWhole = false
+        try? FileManager.default.copyItem(at: file, to: file.appendingPathExtension("damaged-\(Int(Date().timeIntervalSince1970))"))
+        problem = boxes.isEmpty ? String(localized: "The list of saved boxes could not be read, so it starts empty.") : String(localized: "Some saved boxes could not be read. Add them again.")
+        save()
     }
 
     func box(_ id: String) -> SavedBox? { boxes.first { $0.id == id } }
@@ -76,7 +103,7 @@ final class BoxStore: ObservableObject {
     private func save() {
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(boxes).write(to: file, options: .atomic)
+            try JSONEncoder().encode(BoxFile(boxes: boxes.map(BoxFile.Entry.init))).write(to: file, options: .atomic)
         } catch { problem = String(localized: "The saved boxes could not be stored: \(error.localizedDescription)") }
     }
 }

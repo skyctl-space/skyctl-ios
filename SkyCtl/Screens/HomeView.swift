@@ -109,7 +109,7 @@ struct BoxInfoView: View {
                         ForEach(box.addresses) { a in
                             VStack(alignment: .leading) { Text(a.url.absoluteString).font(.callout); Text(a.kind.label).font(.caption).foregroundStyle(.secondary) }
                                 .deleteDisabled(box.addresses.count == 1)
-                        }.onDelete { rows in erase(rows.flatMap { store.forget(address: box.addresses[$0].id, of: boxID) }) }
+                        }.onDelete { rows in let gone = rows.flatMap { store.forget(address: box.addresses[$0].id, of: boxID) }; Task { await WebStorage.erase(gone) } }
                     } header: { Text("Addresses") } footer: { Text("SkyCtl tries all of them and takes the best that answers. Each address has its own sign-in.") }
                     Section { Button("Forget this box", role: .destructive) { sure = true } }
                 }
@@ -117,11 +117,8 @@ struct BoxInfoView: View {
             .navigationTitle(store.box(boxID)?.name ?? "").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { dismiss() } }
             .confirmationDialog("Forget this box?", isPresented: $sure, titleVisibility: .visible) {
-                Button("Forget", role: .destructive) { forgotten(); let gone = store.forget(boxID); dismiss(); erase(gone) }
+                Button("Forget", role: .destructive) { forgotten(); let gone = store.forget(boxID); dismiss(); Task { await WebStorage.erase(gone) } }
             } message: { Text("Its addresses and sign-in are removed from this device. Nothing changes on the box.") }
         }
     }
-
-    /// The web view that used the storage has to be gone first.
-    private func erase(_ ids: [UUID]) { Task { try? await Task.sleep(for: .seconds(1)); for id in ids { try? await WKWebsiteDataStore.remove(forIdentifier: id) } } }
 }

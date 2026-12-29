@@ -68,6 +68,12 @@ struct BoxView: View {
         case .connecting: ProgressView("Connecting…")
         case .open: if let web = session.web { WebPage(web: web).ignoresSafeArea(.container, edges: [.bottom, .horizontal]).id(ObjectIdentifier(web)) }
         case .failed(let failures): failed(failures)
+        case .stopped:
+            ContentUnavailableView {
+                Label("The page keeps stopping", systemImage: "exclamationmark.triangle")
+            } description: { Text("This device may be short of memory. Close other apps, then try again. The box goes on with what it is doing.") } actions: {
+                Button("Try again") { session.connect() }.buttonStyle(.borderedProminent)
+            }
         }
     }
 
@@ -113,6 +119,7 @@ struct BoxView: View {
             card { Text(why).font(.subheadline); Spacer(); Button("OK") { session.download = nil } }
         case nil: EmptyView()
         }
+        if let why = session.refused { card { Text(why).font(.subheadline); Spacer(); Button("OK") { session.refused = nil } } }
     }
 
     private func card(@ViewBuilder _ content: () -> some View) -> some View {
