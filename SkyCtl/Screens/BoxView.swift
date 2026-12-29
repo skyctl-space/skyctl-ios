@@ -2,6 +2,7 @@ import SwiftUI
 import WebKit
 
 /// A box's page under one slim bar: the page is laid out for the whole screen, so the app takes as little of it as it can.
+/// On an iPhone on its side the bar goes away and its two buttons stand in the empty margin beside the camera (`SideMargin`).
 struct BoxView: View {
     @StateObject private var session: BoxSession
     @EnvironmentObject private var store: BoxStore
@@ -11,6 +12,7 @@ struct BoxView: View {
     @Environment(\.scenePhase) private var scene
     @AppStorage("keepAwake") private var keepAwake = true
     @Binding var columns: NavigationSplitViewVisibility
+    @State private var insets = EdgeInsets()
     let leave: () -> Void
 
     init(session: @autoclosure @escaping () -> BoxSession, columns: Binding<NavigationSplitViewVisibility>, leave: @escaping () -> Void) {
@@ -21,12 +23,14 @@ struct BoxView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            bar
-            // in a strip of their own, never over the page: it has a STOP button
-            offer
+            if margin == nil { bar }
+            // in a strip of its own, not over the page: it stays until it is answered, and the page has a STOP button
             download
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .overlay(alignment: .top) { offer }
+        .overlay(alignment: margin == .trailing ? .trailing : .leading) { if let margin { sideButtons(margin) } }
+        .background { GeometryReader { g in Color.clear.onChange(of: g.safeAreaInsets, initial: true) { _, now in insets = now } } }
         .background(Color.skyBackground)
         .toolbar(.hidden, for: .navigationBar)
         .navigationBarBackButtonHidden()
@@ -42,21 +46,44 @@ struct BoxView: View {
 
     private func awake() { UIApplication.shared.isIdleTimerDisabled = keepAwake }
 
-    private var bar: some View {
-        HStack(spacing: 8) {
-            if width == .compact {
-                Button("Boxes", systemImage: "chevron.left", action: leave)
-            } else {
-                Button("Boxes", systemImage: "sidebar.left") { withAnimation { columns = columns == .detailOnly ? .all : .detailOnly } }
-            }
-            Text(store.box(session.boxID)?.name ?? "").font(.subheadline.weight(.semibold)).lineLimit(1)
-            if case .open(let a) = session.phase { Text(a.kind.label).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-            Spacer()
-            Menu("More", systemImage: "ellipsis") {
+    private var margin: HorizontalEdge? { SideMargin.edge(leading: insets.leading, trailing: insets.trailing, short: height == .compact) }
+
+    @ViewBuilder private var back: some View {
+        if width == .compact {
+            Button("Boxes", systemImage: "chevron.left", action: leave)
+        } else {
+            Button("Boxes", systemImage: "sidebar.left") { withAnimation { columns = columns == .detailOnly ? .all : .detailOnly } }
+        }
+    }
+
+    private var more: some View {
+        Menu("More", systemImage: "ellipsis") {
+            // without the bar, this is where the box's name is
+            Section(margin == nil ? "" : store.box(session.boxID)?.name ?? "") {
                 Button("Reload", systemImage: "arrow.clockwise") { session.web?.reload() }.disabled(session.web == nil)
                 Button("Connect again", systemImage: "network") { session.connect() }
                 Toggle("Keep the screen on", systemImage: "sun.max", isOn: $keepAwake)
             }
+        }
+    }
+
+    /// Above and below the camera, clear of the screen's round corners.
+    private func sideButtons(_ edge: HorizontalEdge) -> some View {
+        let inset = edge == .leading ? insets.leading : insets.trailing
+        return VStack { back; Spacer(); more }
+            .labelStyle(BarIcon())
+            .padding(.top, max(0, SideMargin.corner - insets.top)).padding(.bottom, max(0, SideMargin.corner - insets.bottom))
+            .frame(width: inset)
+            .offset(x: edge == .leading ? -inset : inset)
+    }
+
+    private var bar: some View {
+        HStack(spacing: 8) {
+            back
+            Text(store.box(session.boxID)?.name ?? "").font(.subheadline.weight(.semibold)).lineLimit(1)
+            if case .open(let a) = session.phase { Text(a.kind.label).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+            Spacer()
+            more
         }
         .labelStyle(BarIcon())
         .padding(.horizontal, 6)
@@ -66,7 +93,7 @@ struct BoxView: View {
     @ViewBuilder private var content: some View {
         switch session.phase {
         case .connecting: ProgressView("Connecting…")
-        case .open: if let web = session.web { WebPage(web: web).ignoresSafeArea(.container, edges: [.bottom, .horizontal]).id(ObjectIdentifier(web)) }
+        case .open: if let web = session.web { WebPage(web: web).ignoresSafeArea(.container, edges: margin == nil ? [.bottom, .horizontal] : .all).id(ObjectIdentifier(web)) }
         case .failed(let failures): failed(failures)
         case .stopped:
             ContentUnavailableView {
@@ -95,16 +122,28 @@ struct BoxView: View {
         }
     }
 
+    /// A banner, so that the page keeps its height. It covers the bar and the page's own header and nothing under them: the picture may have the pad with its STOP.
+    /// It goes away by itself, and is then asked again another time; "No" is kept.
     @ViewBuilder private var offer: some View {
         if let o = session.offer {
-            card {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(BoxAddress.kind(of: o.url) == .tailscale ? "Remember its Tailscale address too, for when you are away?" : "Remember its Secure address too?").font(.subheadline)
-                    Text(o.url.host() ?? "").font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: margin == nil ? 4 : 0) {
+                    Text(BoxAddress.kind(of: o.url) == .tailscale ? "Remember its Tailscale address too?" : "Remember its Secure address too?").font(.subheadline).lineLimit(margin == nil ? 2 : 1).minimumScaleFactor(0.8)
+                    Text(o.url.host() ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
                 Spacer()
                 Button("No") { session.decline(o) }
                 Button("Remember") { session.remember(o) }.buttonStyle(.borderedProminent)
+            }
+            .controlSize(margin == nil ? .regular : .small)
+            .dynamicTypeSize(...DynamicTypeSize.xLarge)
+            .padding(.horizontal, 14).padding(.vertical, margin == nil ? 6 : 3).frame(maxWidth: margin == nil ? 480 : 620)
+            .background(.regularMaterial, in: .rect(cornerRadius: 14)).padding(.horizontal, 8).padding(.top, 2)
+            .transition(.move(edge: .top).combined(with: .opacity))
+            .task(id: o.id) {
+                // somebody who listens to the screen needs the time it takes
+                guard !UIAccessibility.isVoiceOverRunning, (try? await Task.sleep(for: .seconds(12))) != nil else { return }
+                withAnimation { session.offer = nil }
             }
         }
     }
@@ -124,6 +163,22 @@ struct BoxView: View {
 
     private func card(@ViewBuilder _ content: () -> some View) -> some View {
         HStack(spacing: 12, content: content).padding(.horizontal, 12).padding(.vertical, 8).frame(maxWidth: .infinity).background(Color.white.opacity(0.08))
+    }
+}
+
+/// The empty strip beside the camera of an iPhone on its side: SkyCtl's page keeps clear of it on both sides, so two buttons there cost the page nothing.
+enum SideMargin {
+    /// A button's width: the strip of every iPhone without a Home button is wider.
+    static let least: CGFloat = 44
+    /// Wider than any such strip: iOS counts the list of boxes, when it is open, as a margin of the page.
+    static let most: CGFloat = 120
+    /// How far down the edge the round corner of the screen reaches, for a button of that width.
+    static let corner: CGFloat = 36
+    /// The side for the buttons, or nil where the bar stays: a screen that is not low, or that has no such strip.
+    static func edge(leading: CGFloat, trailing: CGFloat, short: Bool) -> HorizontalEdge? {
+        guard short else { return nil }
+        // beside the list of boxes only the far side is at the screen's edge
+        return (least...most).contains(leading) ? .leading : (least...most).contains(trailing) ? .trailing : nil
     }
 }
 

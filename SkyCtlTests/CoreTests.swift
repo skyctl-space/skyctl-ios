@@ -333,3 +333,14 @@ final class PageTests: XCTestCase {
         }
     }
 }
+
+final class SideMarginTests: XCTestCase {
+    func testButtonsStandInTheMarginOnlyWhereThereIsOne() {
+        XCTAssertEqual(SideMargin.edge(leading: 62, trailing: 62, short: true), .leading)
+        XCTAssertEqual(SideMargin.edge(leading: 47, trailing: 47, short: true), .leading) // iPhone 14
+        XCTAssertEqual(SideMargin.edge(leading: 382, trailing: 62, short: true), .trailing) // the list of boxes is open
+        XCTAssertEqual(SideMargin.edge(leading: 0, trailing: 62, short: true), .trailing)
+        XCTAssertNil(SideMargin.edge(leading: 0, trailing: 0, short: true)) // an iPhone with a Home button
+        XCTAssertNil(SideMargin.edge(leading: 62, trailing: 62, short: false))
+    }
+}
