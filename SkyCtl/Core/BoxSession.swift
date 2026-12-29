@@ -1,0 +1,219 @@
+import SwiftUI
+import WebKit
+
+/// One open box: finds the address that answers, puts the relay in front of plain http, and holds the web view.
+@MainActor
+final class BoxSession: NSObject, ObservableObject {
+    enum Phase { case connecting, open(SavedAddress), failed([Failure]) }
+    enum Download { case running(WKDownload, String), done(URL), failed(String) }
+    /// An address the box itself told an admin about, offered to be remembered.
+    struct Offer: Identifiable { let url: URL; var id: URL { url } }
+
+    @Published private(set) var phase = Phase.connecting
+    @Published private(set) var web: WKWebView?
+    @Published var download: Download?
+    @Published var offer: Offer?
+    @Published var question: Question?
+    struct Question { let text: String; let cancels: Bool; let answer: (Bool) -> Void }
+
+    let boxID: String
+    private let store: BoxStore
+    private var pairing: String?
+    private var relay: Relay?
+    private var page: URL?
+    /// Asked once: a "No" is kept, by address.
+    private var declined: [String] { UserDefaults.standard.stringArray(forKey: "declined") ?? [] }
+    private var work: Task<Void, Never>?
+
+    init(boxID: String, store: BoxStore, pairing: String? = nil) { (self.boxID, self.store, self.pairing) = (boxID, store, pairing) }
+
+    func connect() {
+        work?.cancel()
+        phase = .connecting
+        closePage()
+        work = Task {
+            guard let box = store.box(boxID) else { return }
+            let result = await Connector.connect(box.addresses.map(\.url), expecting: boxID)
+            guard !Task.isCancelled else { return }
+            guard let found = result.found else { phase = .failed(result.failures); return }
+            await open(store.remember(found.hello, at: found.url))
+        }
+    }
+
+    private func open(_ address: SavedAddress) async {
+        let config = WKWebViewConfiguration()
+        // each address has its own cookies and settings, so a sign-in given to one is never sent to another
+        config.websiteDataStore = WKWebsiteDataStore(forIdentifier: address.id)
+        config.allowsInlineMediaPlayback = true
+        var target = address.url
+        if address.url.scheme == "http" {
+            do {
+                guard let r = Relay(to: address.url) else { throw URLError(.badURL) }
+                let port = try await r.start(preferring: address.relayPort)
+                guard !Task.isCancelled else { r.stop(); return }
+                store.setRelayPort(port, box: boxID, address: address.id)
+                relay = r
+                target = URL(string: "http://127.0.0.1:\(port)/")!
+                let cookie = HTTPCookie(properties: [.name: RequestRewriter.cookie, .value: r.secret, .domain: "127.0.0.1", .path: "/", .sameSitePolicy: HTTPCookieStringPolicy.sameSiteStrict, HTTPCookiePropertyKey("HttpOnly"): "TRUE"])!
+                await config.websiteDataStore.httpCookieStore.setCookie(cookie)
+            } catch {
+                phase = .failed([Failure(url: address.url, reason: error.localizedDescription)])
+                return
+            }
+        }
+        let w = WKWebView(frame: .zero, configuration: config)
+        w.navigationDelegate = self
+        w.uiDelegate = self
+        w.allowsBackForwardNavigationGestures = true
+        w.scrollView.contentInsetAdjustmentBehavior = .never
+        w.isOpaque = false
+        w.backgroundColor = UIColor(Color.skyBackground)
+        #if DEBUG
+        w.isInspectable = true
+        #endif
+        page = target
+        web = w
+        phase = .open(address)
+        var first = target
+        if let pairing, var c = URLComponents(url: target, resolvingAgainstBaseURL: false) { c.percentEncodedFragment = pairing; first = c.url ?? target }
+        pairing = nil // a pairing code works once
+        w.load(URLRequest(url: first))
+    }
+
+    /// Back from the background: iOS may have closed the relay's door. The page connects again by itself once the door is open.
+    func resumed() {
+        guard case .open(let a) = phase, let r = relay, !r.isOpen else { return }
+        Task {
+            let port = try? await r.start(preferring: a.relayPort ?? page?.port.map(UInt16.init))
+            if port == nil || port.map(Int.init) != page?.port { connect() }
+        }
+    }
+
+    func close() { work?.cancel(); closePage() }
+
+    private func closePage() {
+        if case .running(let d, _) = download { d.cancel(); download = nil }
+        question?.answer(false)
+        question = nil
+        web?.stopLoading()
+        web = nil
+        relay?.stop()
+        relay = nil
+    }
+
+    func remember(_ o: Offer) { if let box = store.box(boxID) { store.remember(Hello(box_id: box.id, name: box.name, version: nil), at: o.url) }; offer = nil }
+    func decline(_ o: Offer) { UserDefaults.standard.set(declined + [o.url.absoluteString], forKey: "declined"); offer = nil }
+
+    /// Asks the box, with the page's own sign-in, for its addresses that work away from here. Only an admin gets an answer; everybody else sees nothing.
+    private func lookForOtherAddresses(in w: WKWebView) async {
+        let js = """
+        const get = async (p) => { try { const r = await fetch(p); return r.ok ? await r.json() : null } catch { return null } };
+        const [r, s] = await Promise.all([get('/api/remote'), get('/api/secure-address')]);
+        const out = [];
+        if (s && s.name && s.https && s.https.listening) out.push('https://' + s.name + ':' + s.https.port);
+        if (r && r.tailscale && r.tailscale.serving === true && r.tailscale.dns_name) out.push('https://' + r.tailscale.dns_name);
+        return out;
+        """
+        guard let texts = try? await w.callAsyncJavaScript(js, contentWorld: .defaultClient) as? [String], w === web, let box = store.box(boxID) else { return }
+        let new = texts.prefix(4).compactMap { BoxAddress.parse($0)?.base }.first { u in
+            [.secure, .tailscale].contains(BoxAddress.kind(of: u)) && !declined.contains(u.absoluteString) && !box.addresses.contains { $0.url == u }
+        }
+        if let new { offer = Offer(url: new) }
+    }
+
+    private func isOurs(_ u: URL) -> Bool { u.scheme == page?.scheme && u.host() == page?.host() && u.port == page?.port }
+}
+
+extension BoxSession: WKNavigationDelegate, WKUIDelegate {
+    func webView(_ w: WKWebView, didFinish n: WKNavigation!) {
+        guard let u = w.url, isOurs(u) else { return }
+        Task { try? await Task.sleep(for: .seconds(4)); await lookForOtherAddresses(in: w) }
+        #if DEBUG
+        // simulator only: `-probe <file>` runs Spike/probe.js in the page and writes what it measured
+        if let f = UserDefaults.standard.string(forKey: "probe"), let js = try? String(contentsOfFile: f, encoding: .utf8) {
+            Task {
+                try? await Task.sleep(for: .seconds(3))
+                let r = try? await w.callAsyncJavaScript(js, contentWorld: .page) as? String
+                try? r?.write(to: URL.temporaryDirectory.appending(path: "probe.json"), atomically: true, encoding: .utf8)
+            }
+        }
+        #endif
+    }
+
+    func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) {
+        // a cancelled load, or one that became a download, is not a failure
+        let ns = e as NSError
+        guard w === web, !(ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled), !(ns.domain == "WebKitErrorDomain" && ns.code == 102), case .open(let a) = phase else { return }
+        closePage()
+        phase = .failed([Failure(url: a.url, reason: e.localizedDescription)])
+    }
+
+    func webViewWebContentProcessDidTerminate(_ w: WKWebView) { w.reload() }
+
+    func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction) async -> WKNavigationActionPolicy {
+        guard let u = a.request.url else { return .cancel }
+        if ["about", "blob", "data"].contains(u.scheme) { return a.shouldPerformDownload ? .download : .allow }
+        if isOurs(u) { return a.shouldPerformDownload ? .download : .allow }
+        outside(u)
+        return .cancel
+    }
+
+    func webView(_ w: WKWebView, decidePolicyFor r: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+        let attached = (r.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")?.lowercased().hasPrefix("attachment") ?? false
+        return r.canShowMIMEType && !attached ? .allow : .download
+    }
+
+    func webView(_ w: WKWebView, createWebViewWith c: WKWebViewConfiguration, for a: WKNavigationAction, windowFeatures f: WKWindowFeatures) -> WKWebView? {
+        if let u = a.request.url { if isOurs(u) { w.load(a.request) } else { outside(u) } }
+        return nil
+    }
+
+    private func outside(_ u: URL) { if u.scheme == "https" || u.scheme == "http" { UIApplication.shared.open(u) } }
+
+    func webView(_ w: WKWebView, runJavaScriptAlertPanelWithMessage m: String, initiatedByFrame f: WKFrameInfo) async { _ = await ask(m, cancels: false) }
+    func webView(_ w: WKWebView, runJavaScriptConfirmPanelWithMessage m: String, initiatedByFrame f: WKFrameInfo) async -> Bool { await ask(m, cancels: true) }
+    private func ask(_ text: String, cancels: Bool) async -> Bool {
+        question?.answer(false)
+        return await withCheckedContinuation { c in
+            var open = true
+            question = Question(text: text, cancels: cancels) { yes in if open { open = false; c.resume(returning: yes) } }
+        }
+    }
+}
+
+extension BoxSession: WKDownloadDelegate {
+    nonisolated static let downloads = URL.documentsDirectory
+
+    func webView(_ w: WKWebView, navigationAction a: WKNavigationAction, didBecome d: WKDownload) { d.delegate = self }
+    func webView(_ w: WKWebView, navigationResponse r: WKNavigationResponse, didBecome d: WKDownload) { d.delegate = self }
+
+    func download(_ d: WKDownload, decideDestinationUsing r: URLResponse, suggestedFilename: String) async -> URL? {
+        if case .running = download { download = .failed(String(localized: "One download at a time: wait for the other to end.")); return nil }
+        let name = (suggestedFilename as NSString).lastPathComponent
+        let free = (try? Self.downloads.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage ?? .max
+        if r.expectedContentLength > free - 200_000_000 {
+            download = .failed(String(localized: "Not enough space on this device for \(name) (\(r.expectedContentLength.formatted(.byteCount(style: .file))))."))
+            return nil
+        }
+        download = .running(d, name)
+        return Self.unused(name)
+    }
+
+    /// WebKit refuses to write over a file: `a.fits`, `a 2.fits`, …
+    nonisolated static func unused(_ name: String, in folder: URL = downloads) -> URL {
+        let safe = name.isEmpty || name.hasPrefix(".") ? "download" + name : name
+        let base = (safe as NSString).deletingPathExtension, ext = (safe as NSString).pathExtension
+        var url = folder.appending(path: safe), n = 2
+        while FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) { url = folder.appending(path: ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)"); n += 1 }
+        return url
+    }
+
+    func downloadDidFinish(_ d: WKDownload) {
+        if case .running(let mine, _) = download, mine === d, let u = d.progress.fileURL { download = .done(u) }
+    }
+
+    func download(_ d: WKDownload, didFailWithError e: Error, resumeData: Data?) {
+        if let u = d.progress.fileURL { try? FileManager.default.removeItem(at: u) }
+        if case .running(let mine, let name) = download, mine === d { download = .failed(String(localized: "\(name) was not downloaded: \(e.localizedDescription)")) }
+    }
+}
