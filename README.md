@@ -18,3 +18,7 @@ Tried in the iPhone and iPad simulators only (iOS 27.2). Not tried yet: real dev
 ## Why the app has a relay
 
 Since iOS 27 a page loaded over plain http runs its JavaScript several times slower, unless it comes from the device itself. The app therefore serves a plain-http box at `127.0.0.1` and passes everything on (`SkyCtl/Core/Relay.swift`). Every request must carry a secret that only the app's web view has, so another app on the phone cannot use it to reach the box.
+
+## Licence
+
+MIT, like the rest of SkyCtl: see [LICENSE](LICENSE).
