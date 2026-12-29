@@ -1,4 +1,5 @@
 import Network
+import WebKit
 import XCTest
 @testable import SkyCtl
 
@@ -12,9 +13,21 @@ final class AddressTests: XCTestCase {
     }
 
     func testWhatIsRefused() {
-        for text in ["", "http://", "http://example.com", "http://8.8.8.8", "http://100.128.0.1", "http://ab.skyctl.link", "ftp://a.local", "javascript:alert(1)", "http://user:pw@a.local", "http://a.local:99999", "http://[::1]/", "http://1.2.3", "http://010.0.0.1", "http://a b.local"] {
+        for text in ["", "http://", "http://example.com", "http://8.8.8.8", "http://100.128.0.1", "http://ab.skyctl.link", "ftp://a.local", "javascript:alert(1)", "http://user:pw@a.local", "http://a.local:99999", "http://[::1]/", "http://1.2.3", "http://010.0.0.1", "http://a b.local", "127.0.0.1", "http://127.1.2.3:8080", "localhost:8080", "http://a.localhost"] {
             XCTAssertNil(BoxAddress.parse(text), text)
         }
+    }
+
+    /// What the app takes, iOS must let through: Info.plist lists the names and ranges that plain http may go to.
+    func testIOSLetsPlainHttpThroughWhereTheAppDoes() async {
+        let c = URLSessionConfiguration.ephemeral
+        c.timeoutIntervalForRequest = 1
+        let session = URLSession(configuration: c)
+        for host in ["test-x.local", "testx", "test-x.lan", "test-x.home.arpa", "test-x.internal", "192.168.254.254", "100.127.255.254"] {
+            XCTAssertNotNil(BoxAddress.parse(host), host)
+            do { _ = try await session.data(from: URL(string: "http://\(host)/")!) } catch { XCTAssertNotEqual((error as? URLError)?.code, .appTransportSecurityRequiresSecureConnection, host) }
+        }
+        do { _ = try await session.data(from: URL(string: "http://test-x.example/")!); XCTFail("plain http to a public name") } catch { XCTAssertEqual((error as? URLError)?.code, .appTransportSecurityRequiresSecureConnection) }
     }
 
     func testPairingCodeIsTakenAndNothingElse() {
@@ -88,6 +101,38 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path()).filter { $0.contains("damaged") }.count, 1)
     }
 
+    private func store(_ json: String) throws -> (BoxStore, URL) {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data(json.utf8).write(to: dir.appending(path: "boxes.json"))
+        return (BoxStore(file: dir.appending(path: "boxes.json")), dir)
+    }
+
+    func testTheBareListOfTheFirstBuildsIsRead() throws {
+        let id = UUID()
+        let (s, _) = try store(#"[{"id":"b_1","name":"A","addresses":[{"id":"\#(id)","url":"http://a.local/","relayPort":50123}]}]"#)
+        XCTAssertNil(s.problem); XCTAssertTrue(s.readWhole)
+        XCTAssertEqual(s.box("b_1")?.addresses, [SavedAddress(id: id, url: URL(string: "http://a.local/")!, relayPort: 50123)])
+    }
+
+    func testOneUnreadableBoxDoesNotTakeTheOthers() throws {
+        let (s, dir) = try store(#"{"version":2,"new":1,"boxes":[{"id":"b_1"},{"id":"b_2","name":"B","addresses":[{"url":"http://b.local/"}]}]}"#)
+        XCTAssertEqual(s.boxes.map(\.id), ["b_2"])
+        XCTAssertNotNil(s.problem); XCTAssertFalse(s.readWhole)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path()).filter { $0.contains("damaged") }.count, 1)
+        XCTAssertEqual(BoxStore(file: dir.appending(path: "boxes.json")).boxes, s.boxes)
+    }
+
+    func testNamesAreOneVisibleLine() {
+        XCTAssertEqual(Hello.clean(" A\u{202E}B\u{7}\nC\u{2028}D "), "ABCD")
+        XCTAssertEqual(Hello.clean(String(repeating: "x", count: 500)).count, 60)
+    }
+
+    func testTheThirdCrashInAMinuteIsOneTooMany() {
+        var c = CrashCount(); let t = Date()
+        XCTAssertEqual([0, 10, 80, 90, 100].map { c.tooMany(at: t + $0) }, [false, false, false, false, true])
+    }
+
     func testDownloadsNeverOverwrite() throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -125,8 +170,20 @@ final class RewriterTests: XCTestCase {
         var r = make()
         let frame = Data([0x81, 0x85, 0, 13, 10, 13, 10, 13, 10])
         let out = try r.feed(Data("GET /api/ws HTTP/1.1\r\n\(ok)Connection: Upgrade\r\nUpgrade: websocket\r\n\r\n".utf8) + frame)
-        XCTAssertTrue(out.suffix(frame.count) == frame)
+        XCTAssertFalse(out.suffix(frame.count) == frame, "held until the box has said yes")
+        XCTAssertEqual(try r.answered(upgraded: true), frame)
         XCTAssertEqual(try r.feed(frame), frame)
+    }
+
+    func testAfterARefusedUpgradeEveryRequestIsCheckedAgain() throws {
+        let upgrade = Data("GET /api/ws HTTP/1.1\r\n\(ok)Upgrade: websocket\r\n\r\n".utf8)
+        var r = make()
+        _ = try r.feed(upgrade)
+        XCTAssertEqual(try r.answered(upgraded: false), Data())
+        XCTAssertThrowsError(try r.feed(Data("GET / HTTP/1.1\r\nHost: 127.0.0.1:5000\r\n\r\n".utf8)))
+        var early = make()
+        _ = try early.feed(upgrade + Data("GET / HTTP/1.1\r\nHost: 127.0.0.1:5000\r\n\r\n".utf8))
+        XCTAssertThrowsError(try early.answered(upgraded: false))
     }
 
     func testWhatIsRefused() {
@@ -199,4 +256,80 @@ final class Heard: @unchecked Sendable {
     private let lock = NSLock(); private var items: [String] = []
     func add(_ s: String) { lock.withLock { items.append(s) } }
     var all: [String] { lock.withLock { items } }
+}
+
+/// The page in the app's web view, from a small server on this device.
+@MainActor
+final class PageTests: XCTestCase {
+    /// Opens a page that holds `script`, lets it run, and returns what the app wanted to open outside.
+    private func run(_ script: String, then: (BoxSession) async throws -> Void) async throws {
+        let server = try NWListener(using: .tcp, on: .any)
+        server.newConnectionHandler = { c in
+            c.start(queue: .global())
+            c.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { d, _, _, _ in
+                let path = String(decoding: d ?? Data(), as: UTF8.self).split(separator: " ").dropFirst().first ?? ""
+                let (type, body) = path == "/api/hello" ? ("application/json", #"{"box_id":"b_t","name":"T"}"#) : ("text/html", "<!doctype html><title>page</title><script>\(script)</script>")
+                c.send(content: Data("HTTP/1.1 200 OK\r\nContent-Type: \(type)\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)".utf8), contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in })
+            }
+        }
+        let ready = expectation(description: "server")
+        server.stateUpdateHandler = { if $0 == .ready { ready.fulfill() } }
+        server.start(queue: .global())
+        await fulfillment(of: [ready], timeout: 5)
+        defer { server.cancel() }
+        let store = BoxStore(file: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString).appending(path: "boxes.json"))
+        store.remember(Hello(box_id: "b_t", name: "T", version: nil), at: URL(string: "http://127.0.0.1:\(server.port!.rawValue)/")!)
+        let s = BoxSession(boxID: "b_t", store: store)
+        s.connect()
+        defer { s.close() }
+        try await until { s.web?.title == "page" }
+        try await then(s)
+    }
+    private func until(_ what: () -> Bool) async throws {
+        for _ in 0..<100 { if what() { return }; try await Task.sleep(for: .milliseconds(100)) }
+        XCTFail("it did not happen")
+    }
+
+    func testAScriptCannotLeaveWithoutAsking() async throws {
+        try await run("setTimeout(() => { location.href = 'https://outside.example/x' }, 300)") { s in
+            var opened: [URL] = []
+            s.openOutside = { opened.append($0) }
+            try await until { s.question != nil }
+            XCTAssertEqual(opened, [])
+            XCTAssertTrue(s.question!.text.contains("outside.example"))
+            s.question!.answer(true)
+            try await until { !opened.isEmpty }
+            XCTAssertEqual(opened.map(\.absoluteString), ["https://outside.example/x"])
+            XCTAssertEqual(s.web?.title, "page")
+        }
+    }
+
+    func testStorageThatNobodySavedGoesAndTheRestStays() async throws {
+        let store = BoxStore(file: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString).appending(path: "boxes.json"))
+        let saved = store.remember(Hello(box_id: "b_t", name: "T", version: nil), at: URL(string: "http://a.local/")!).id, lost = UUID()
+        for id in [saved, lost] {
+            let cookie = HTTPCookie(properties: [.name: "a", .value: "b", .domain: "a.local", .path: "/", .maximumAge: "9999"])!
+            await WKWebsiteDataStore(forIdentifier: id).httpCookieStore.setCookie(cookie)
+        }
+        var ids: [UUID] = []
+        for _ in 0..<50 {
+            await WebStorage.sweep(store)
+            ids = await WKWebsiteDataStore.allDataStoreIdentifiers
+            if !ids.contains(lost) { break }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        XCTAssertFalse(ids.contains(lost)); XCTAssertTrue(ids.contains(saved))
+        await WebStorage.erase([saved], pause: .milliseconds(200))
+        ids = await WKWebsiteDataStore.allDataStoreIdentifiers
+        XCTAssertFalse(ids.contains(saved))
+    }
+
+    func testWindowsAndDataPagesWithoutATapDoNothing() async throws {
+        try await run("setTimeout(() => { window.open('https://outside.example/'); location.href = 'data:text/html,<title>gone</title>' }, 300)") { s in
+            var opened: [URL] = []
+            s.openOutside = { opened.append($0) }
+            try await Task.sleep(for: .seconds(2))
+            XCTAssertEqual(opened, []); XCTAssertNil(s.question); XCTAssertEqual(s.web?.title, "page")
+        }
+    }
 }

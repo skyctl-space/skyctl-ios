@@ -98,6 +98,8 @@ private final class Pipe {
     /// The box has begun to answer: an error can no longer be said, only the end.
     private var answered = false
     private var ending = false
+    /// The first bytes of the answer to an upgrade.
+    private var start = Data()
     private var onClose: () -> Void = {}
 
     init(client: NWConnection, box: NWConnection, rewriter: RequestRewriter) { (self.client, self.box, self.rewriter) = (client, box, rewriter) }
@@ -142,10 +144,22 @@ private final class Pipe {
             let last = complete || error != nil
             guard let data, !data.isEmpty else { if error != nil { boxLost() } else if last { finish() } else { fromBox() }; return }
             answered = true
+            if rewriter.waiting, !judge(data) { close(); return }
             client.send(content: data, completion: .contentProcessed { [self] e in
                 if e != nil { close() } else if last { finish() } else { fromBox() }
             })
         }
+    }
+
+    /// Tells the rewriter whether the box took the upgrade. False: what the page sent after it is not let through.
+    private func judge(_ data: Data) -> Bool {
+        let yes = Data("HTTP/1.1 101".utf8)
+        start.append(data.prefix(yes.count - start.count))
+        guard start.count == yes.count else { return true }
+        defer { start = Data() }
+        guard let held = try? rewriter.answered(upgraded: start == yes) else { return false }
+        if !held.isEmpty { box.send(content: held, completion: .contentProcessed { [self] e in if e != nil { boxLost() } }) }
+        return true
     }
 
     private func answer(_ status: String) {

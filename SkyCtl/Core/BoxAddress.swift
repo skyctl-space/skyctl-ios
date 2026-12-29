@@ -39,7 +39,7 @@ struct BoxAddress: Equatable {
         }
         guard let c = URLComponents(string: s), let scheme = c.scheme?.lowercased(), ["http", "https"].contains(scheme),
               c.user == nil, c.password == nil,
-              let host = c.host?.lowercased().trimmingCharacters(in: ["."]), isHostName(host) else { return nil }
+              let host = c.host?.lowercased().trimmingCharacters(in: ["."]), isHostName(host), !isThisDevice(host) else { return nil }
         // plain http only where the traffic stays on a private network; the relay's names are https only
         if scheme == "http", !isPrivate(host) || host.hasSuffix(".skyctl.link") { return nil }
         if let p = c.port, !(1...65535).contains(p) { return nil }
@@ -66,9 +66,12 @@ struct BoxAddress: Equatable {
             && (ipv4(h) != nil || h.range(of: "^[0-9.]+$", options: .regularExpression) == nil)
     }
 
+    /// A box is never the phone itself, and what listens there is another app.
+    private static func isThisDevice(_ host: String) -> Bool { host == "localhost" || host.hasSuffix(".localhost") || ipv4(host)?[0] == 127 }
+
     static func isPrivate(_ host: String) -> Bool {
         if let ip = ipv4(host) {
-            return ip[0] == 10 || ip[0] == 127 || (ip[0] == 172 && (16...31).contains(ip[1])) || (ip[0] == 192 && ip[1] == 168) || (ip[0] == 169 && ip[1] == 254) || isTailnet(ip)
+            return ip[0] == 10 || (ip[0] == 172 && (16...31).contains(ip[1])) || (ip[0] == 192 && ip[1] == 168) || (ip[0] == 169 && ip[1] == 254) || isTailnet(ip)
         }
         return !host.contains(".") || [".local", ".lan", ".home.arpa", ".internal", ".ts.net"].contains { host.hasSuffix($0) }
     }

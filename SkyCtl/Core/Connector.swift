@@ -5,6 +5,9 @@ struct Hello: Codable, Equatable, Sendable {
     let box_id: String
     let name: String
     let version: String?
+
+    /// A name is somebody else's text: one short line, without characters that are not seen or that turn the text around.
+    static func clean(_ s: String) -> String { String(s.components(separatedBy: .controlCharacters.union(.newlines)).joined().trimmingCharacters(in: .whitespaces).prefix(60)) }
 }
 
 enum ConnectError: LocalizedError, Equatable {
@@ -38,9 +41,8 @@ enum HelloClient {
         let (data, response) = try await session.data(from: base.appending(path: "api/hello"))
         guard (response as? HTTPURLResponse)?.statusCode == 200, data.count < 65_536, let raw = try? JSONDecoder().decode(Hello.self, from: data),
               raw.box_id.range(of: "^[A-Za-z0-9_]{1,64}$", options: .regularExpression) != nil else { throw ConnectError.notABox }
-        // the name is somebody else's text: one short line
-        let name = raw.name.components(separatedBy: .controlCharacters).joined().prefix(60)
-        return Hello(box_id: raw.box_id, name: name.isEmpty ? raw.box_id : String(name), version: raw.version.map { String($0.prefix(60)) })
+        let name = Hello.clean(raw.name)
+        return Hello(box_id: raw.box_id, name: name.isEmpty ? raw.box_id : name, version: raw.version.map { String($0.prefix(60)) })
     }
 }
 

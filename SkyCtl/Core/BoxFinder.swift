@@ -48,7 +48,8 @@ final class BoxFinder: NSObject, ObservableObject, NetServiceDelegate {
         for r in results where next.count < 32 {
             guard case let .service(name, type, domain, _) = r.endpoint, case let .bonjour(txt) = r.metadata, let id = txt["id"],
                   id.range(of: "^[A-Za-z0-9_]{1,64}$", options: .regularExpression) != nil, !next.contains(where: { $0.id == id }) else { continue }
-            next.append(NearbyBox(id: id, name: String((txt["name"] ?? name).prefix(60)), url: boxes.first { $0.id == id }?.url))
+            let shown = Hello.clean(txt["name"] ?? name)
+            next.append(NearbyBox(id: id, name: shown.isEmpty ? id : shown, url: boxes.first { $0.id == id }?.url))
             guard resolving[id]?.name != name else { continue }
             let s = NetService(domain: domain, type: type, name: name)
             s.delegate = self

@@ -19,14 +19,20 @@ struct RequestRewriter {
     private var buffer = Data()
     private var bodyLeft = 0
     private var raw = false
+    /// An upgrade was asked for: nothing more goes to the box until its answer is known (`answered`).
+    private(set) var waiting = false
 
     init(local: String, target: String, secret: String) { (self.local, self.target, self.secret) = (local, target, secret) }
 
     mutating func feed(_ data: Data) throws -> Data {
         if raw { return data }
         buffer.append(data)
+        if waiting {
+            if buffer.count > Self.maxHead { throw Failure.malformed }
+            return Data()
+        }
         var out = Data()
-        while !buffer.isEmpty {
+        while !buffer.isEmpty, !waiting {
             if bodyLeft > 0 {
                 let n = min(bodyLeft, buffer.count)
                 out.append(buffer.prefix(n))
@@ -41,9 +47,17 @@ struct RequestRewriter {
             guard r.lowerBound <= Self.maxHead, let head = String(data: buffer[..<r.lowerBound], encoding: .utf8) else { throw Failure.malformed }
             buffer = Data(buffer[r.upperBound...])
             out.append(try rewrite(head))
-            if raw { out.append(buffer); buffer = Data() }
         }
         return out
+    }
+
+    /// The box's answer to the upgrade. Only after a yes do the bytes pass as they are; after a no the next request is checked like any other. Returns what was held back.
+    mutating func answered(upgraded: Bool) throws -> Data {
+        waiting = false
+        raw = upgraded
+        if !raw { return try feed(Data()) }
+        defer { buffer = Data() }
+        return buffer
     }
 
     private mutating func rewrite(_ head: String) throws -> Data {
@@ -79,7 +93,7 @@ struct RequestRewriter {
         }
         if upgrade {
             guard bodyLeft == 0 else { throw Failure.malformed }
-            raw = true
+            waiting = true
         }
         return Data((out.joined(separator: "\r\n") + "\r\n\r\n").utf8)
     }
