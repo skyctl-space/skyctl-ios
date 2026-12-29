@@ -45,6 +45,8 @@ final class BoxSession: NSObject, ObservableObject {
         // each address has its own cookies and settings, so a sign-in given to one is never sent to another
         config.websiteDataStore = WKWebsiteDataStore(forIdentifier: address.id)
         config.allowsInlineMediaPlayback = true
+        // how SkyCtl's page knows that it is shown in this app
+        config.applicationNameForUserAgent = "SkyCtlApp/\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0")"
         var target = address.url
         if address.url.scheme == "http" {
             do {
@@ -129,8 +131,8 @@ extension BoxSession: WKNavigationDelegate, WKUIDelegate {
         guard let u = w.url, isOurs(u) else { return }
         Task { try? await Task.sleep(for: .seconds(4)); await lookForOtherAddresses(in: w) }
         #if DEBUG
-        // simulator only: `-probe <file>` runs Spike/probe.js in the page and writes what it measured
-        if let f = UserDefaults.standard.string(forKey: "probe"), let js = try? String(contentsOfFile: f, encoding: .utf8) {
+        // `-probe <file>` (a path, on a device inside the app's own folder) runs Spike/probe.js in the page and writes what it measured
+        if let f = UserDefaults.standard.string(forKey: "probe"), let js = try? String(contentsOf: URL(filePath: f, relativeTo: .homeDirectory), encoding: .utf8) {
             Task {
                 try? await Task.sleep(for: .seconds(3))
                 let r = try? await w.callAsyncJavaScript(js, contentWorld: .page) as? String
