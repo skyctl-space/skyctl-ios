@@ -43,6 +43,9 @@ final class BoxSession: NSObject, ObservableObject {
     /// Shows another box in this app, at a place in its page.
     var openBox: (String, String?) -> Void = { _, _ in }
     private var following: Task<Void, Never>?
+    private var touched: ContinuousClock.Instant?
+    /// A finger was lifted from the page.
+    func touch() { touched = .now }
 
     init(boxID: String, store: BoxStore, fragment: String? = nil) { (self.boxID, self.store, self.fragment) = (boxID, store, fragment) }
 
@@ -87,6 +90,7 @@ final class BoxSession: NSObject, ObservableObject {
         let w = WKWebView(frame: .zero, configuration: config)
         w.navigationDelegate = self
         w.uiDelegate = self
+        w.addGestureRecognizer(TouchWatch { [weak self] in self?.touch() })
         w.allowsBackForwardNavigationGestures = true
         w.scrollView.contentInsetAdjustmentBehavior = .never
         w.isOpaque = false
@@ -184,8 +188,11 @@ extension BoxSession: WKNavigationDelegate, WKUIDelegate {
         guard let frame = a.targetFrame else { return .allow }
         if isOurs(u) || u.scheme == "about" { return .allow }
         if !frame.isMainFrame { return ["blob", "data"].contains(u.scheme) ? .allow : .cancel }
-        // Links to other boxes and a few buttons of the page lead away in the same window. A script can do that too, without a tap, so the person is asked before anything leaves the app.
-        if question == nil { leave(to: u, tapped: false) }
+        // Links to other boxes and a few buttons of the page lead away in the same window. A script can do that too, without a tap.
+        // `linkActivated` alone does not tell: WebKit says it for a script's `click()` as well (measured on iOS 27.2), so a finger must have been there too.
+        let tapped = a.navigationType == .linkActivated && touched.map { ContinuousClock.now - $0 < .seconds(1.5) } ?? false
+        touched = nil // one tap, one link
+        if question == nil { leave(to: u, tapped: tapped, sameWindow: true) }
         return .cancel
     }
 
@@ -195,14 +202,20 @@ extension BoxSession: WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ w: WKWebView, createWebViewWith c: WKWebViewConfiguration, for a: WKNavigationAction, windowFeatures f: WKWindowFeatures) -> WKWebView? {
-        if let u = a.request.url { if isOurs(u) { w.load(a.request) } else { leave(to: u, tapped: true) } }
+        if let u = a.request.url { if isOurs(u) { w.load(a.request) } else { leave(to: u, tapped: true, sameWindow: false) } }
         return nil
     }
 
-    /// A link that leaves this box: another box is shown in this app, everything else in the browser. Nothing leaves the app without a tap or a yes.
-    private func leave(to u: URL, tapped: Bool) {
+    /// A link that leaves this box: another box is shown in this app, everything else in the browser. Nothing switches boxes or leaves the app without a tap or a yes.
+    /// What leaves the app in the page's own window is asked about even after a tap, as before.
+    private func leave(to u: URL, tapped: Bool, sameWindow: Bool) {
         guard u.scheme == "https" || u.scheme == "http" else { return }
-        if let box = store.box(at: u), box.id != boxID { openBox(box.id, BoxAddress.place(in: u)); return }
+        if let box = store.box(at: u), box.id != boxID {
+            following?.cancel()
+            if tapped { openBox(box.id, BoxAddress.place(in: u)); return }
+            following = Task { if await ask(String(localized: "Open \(box.name)?"), cancels: true), !Task.isCancelled { openBox(box.id, BoxAddress.place(in: u)) } }
+            return
+        }
         // the page knows this box by its own address too: what is there is this page, on its own port when that is free again
         if case .open(let a) = phase, BoxAddress.parse(u.absoluteString)?.base == a.url { fragment = BoxAddress.place(in: u); connect(); return }
         // what listens on this device is another app, or a door of ours that is closed
@@ -217,7 +230,7 @@ extension BoxSession: WKNavigationDelegate, WKUIDelegate {
                 return
             }
             guard !Task.isCancelled else { return }
-            if !tapped { guard question == nil, await ask(String(localized: "Open \(u.host() ?? "") in your browser?"), cancels: true) else { return } }
+            if sameWindow { guard question == nil, await ask(String(localized: "Open \(u.host() ?? "") in your browser?"), cancels: true) else { return } }
             openOutside(u)
         }
     }
@@ -268,4 +281,18 @@ extension BoxSession: WKDownloadDelegate {
         if let u = d.progress.fileURL { try? FileManager.default.removeItem(at: u) }
         if case .running(let mine, let name) = download, mine === d { download = .failed(String(localized: "\(name) was not downloaded: \(e.localizedDescription)")) }
     }
+}
+
+/// Sees a finger lifted from the page, and takes nothing away from it.
+private final class TouchWatch: UIGestureRecognizer {
+    private let lifted: () -> Void
+    init(_ lifted: @escaping () -> Void) {
+        self.lifted = lifted
+        super.init(target: nil, action: nil)
+        (cancelsTouchesInView, delaysTouchesEnded) = (false, false)
+    }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { lifted(); state = .failed }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { state = .failed }
+    override func canPrevent(_ other: UIGestureRecognizer) -> Bool { false }
+    override func canBePrevented(by other: UIGestureRecognizer) -> Bool { false }
 }

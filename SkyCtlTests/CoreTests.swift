@@ -303,15 +303,35 @@ final class PageTests: XCTestCase {
         XCTFail("it did not happen")
     }
 
-    func testALinkToASavedBoxOpensItInTheApp() async throws {
-        try await run("setTimeout(() => { location.href = 'http://skybox.local:8080/#/monitor&home=http%3A%2F%2F127.0.0.1%3A20001' }, 300)", others: [Hello(box_id: "b_u", name: "U", version: nil)]) { s in
+    /// A script's `click()` on a link to a saved box: WebKit calls it `linkActivated`, like a tap.
+    private let clicks = "setTimeout(() => { const a = document.createElement('a'); a.href = 'http://skybox.local:8080/#/monitor&home=http%3A%2F%2F127.0.0.1%3A20001'; document.body.append(a); a.click() }, 500)"
+    private let other = Hello(box_id: "b_u", name: "U", version: nil)
+
+    func testATappedLinkToASavedBoxOpensItInTheApp() async throws {
+        try await run(clicks, others: [other]) { s in
             var shown: [(String, String?)] = [], outside: [URL] = []
             s.openBox = { shown.append(($0, $1)) }
             s.openOutside = { outside.append($0) }
-            try await until { !shown.isEmpty }
+            s.touch()
+            try await until { !shown.isEmpty || s.question != nil }
             XCTAssertEqual(shown.map(\.0), ["b_u"])
             XCTAssertEqual(shown.first?.1, "/monitor&home=http%3A%2F%2F127.0.0.1%3A20001")
             XCTAssertEqual(outside, []); XCTAssertNil(s.question); XCTAssertEqual(s.web?.title, "page")
+        }
+    }
+
+    func testAScriptCannotSwitchToASavedBoxWithoutAsking() async throws {
+        for (script, finger) in [(clicks, false), ("setTimeout(() => { location.href = 'http://skybox.local:8080/#fleet' }, 500)", false), ("setTimeout(() => { location.href = 'http://skybox.local:8080/#fleet' }, 500)", true)] {
+            try await run(script, others: [other]) { s in
+                var shown: [String] = []
+                s.openBox = { id, _ in shown.append(id) }
+                if finger { s.touch() }
+                try await until { s.question != nil || !shown.isEmpty }
+                XCTAssertEqual(s.question?.text, "Open U?"); XCTAssertEqual(shown, [])
+                s.question?.answer(true)
+                try await until { !shown.isEmpty }
+                XCTAssertEqual(shown, ["b_u"])
+            }
         }
     }
 
