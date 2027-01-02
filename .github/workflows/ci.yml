@@ -29,11 +29,15 @@ jobs:
           xcrun simctl list devices available | grep -E "iOS|iPhone 18 Pro" | head -20
       - name: Unit tests (no signing)
         run: |
-          set -o pipefail
+          set -o pipefail; mkdir -p build
           xcodebuild -project SkyCtl.xcodeproj -scheme SkyCtl \
             -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
             -derivedDataPath build CODE_SIGNING_ALLOWED=NO \
-            -resultBundlePath build/result.xcresult test | tail -n 80
+            -resultBundlePath build/result.xcresult test 2>&1 | tee build/test.log | tail -n 30
+          # (a failure's own line is in the log; the pipe above keeps only the end)
+      - name: Failed assertions
+        if: failure()
+        run: grep -E "error: |Test Case .* failed|Executed [0-9]+ tests" build/test.log | tail -n 30 || true
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
