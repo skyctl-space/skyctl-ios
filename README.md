@@ -11,6 +11,8 @@ Run the tests:
 xcodebuild -project SkyCtl.xcodeproj -scheme SkyCtl -destination 'platform=iOS Simulator,name=iPhone 18 Pro' -derivedDataPath build test
 ```
 
+CI (`.github/workflows/ci.yml`) runs the same command on GitHub's `xcode-27` runner (macOS 27, Xcode 27.2, iOS 27.2 simulator) with `CODE_SIGNING_ALLOWED=NO`, on every push to main and every pull request; the job `CI passed` is the one name for it. There is no signing and no release yet (App Store and TestFlight come later).
+
 ## Status
 
 Works on a real iPhone (16 Pro Max) and in the iPhone and iPad simulators (iOS 27.2). Not tried yet: a real iPad, iOS 17, scanning a QR code, downloads and signing in with a password.
