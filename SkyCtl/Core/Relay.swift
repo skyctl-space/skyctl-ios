@@ -28,6 +28,8 @@ final class Relay: @unchecked Sendable {
                 try await Task.sleep(for: .milliseconds(100))
             }
         }
+        // below the ports that iOS hands out by itself (49152 and up), so that nobody else is likely to have this one next time
+        for _ in 0..<4 { if let got = try? await listen(on: .random(in: 20_000..<49_000)) { return got } }
         return try await listen(on: 0)
     }
 

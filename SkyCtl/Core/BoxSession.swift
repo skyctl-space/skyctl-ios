@@ -30,7 +30,8 @@ final class BoxSession: NSObject, ObservableObject {
 
     let boxID: String
     private let store: BoxStore
-    private var pairing: String?
+    /// Where the page opens: a pairing code, or the place a link named.
+    private var fragment: String?
     private var relay: Relay?
     private var page: URL?
     /// Asked once: a "No" is kept, by address.
@@ -39,8 +40,14 @@ final class BoxSession: NSObject, ObservableObject {
     private var crashes = CrashCount()
     /// Shows an address in the browser.
     var openOutside: (URL) -> Void = { UIApplication.shared.open($0) }
+    /// Shows another box in this app, at a place in its page.
+    var openBox: (String, String?) -> Void = { _, _ in }
+    private var following: Task<Void, Never>?
+    private var touched: ContinuousClock.Instant?
+    /// A finger was lifted from the page.
+    func touch() { touched = .now }
 
-    init(boxID: String, store: BoxStore, pairing: String? = nil) { (self.boxID, self.store, self.pairing) = (boxID, store, pairing) }
+    init(boxID: String, store: BoxStore, fragment: String? = nil) { (self.boxID, self.store, self.fragment) = (boxID, store, fragment) }
 
     func connect() {
         work?.cancel()
@@ -69,7 +76,8 @@ final class BoxSession: NSObject, ObservableObject {
                 guard let r = Relay(to: address.url) else { throw URLError(.badURL) }
                 let port = try await r.start(preferring: address.relayPort)
                 guard !Task.isCancelled else { r.stop(); return }
-                store.setRelayPort(port, box: boxID, address: address.id)
+                // the first port is kept for good: when another app has it today, the page works on another one, and has its settings and its links to other boxes back next time
+                if address.relayPort == nil { store.setRelayPort(port, box: boxID, address: address.id) }
                 relay = r
                 target = URL(string: "http://127.0.0.1:\(port)/")!
                 let cookie = HTTPCookie(properties: [.name: RequestRewriter.cookie, .value: r.secret, .domain: "127.0.0.1", .path: "/", .sameSitePolicy: HTTPCookieStringPolicy.sameSiteStrict, HTTPCookiePropertyKey("HttpOnly"): "TRUE"])!
@@ -82,6 +90,7 @@ final class BoxSession: NSObject, ObservableObject {
         let w = WKWebView(frame: .zero, configuration: config)
         w.navigationDelegate = self
         w.uiDelegate = self
+        w.addGestureRecognizer(TouchWatch { [weak self] in self?.touch() })
         w.allowsBackForwardNavigationGestures = true
         w.scrollView.contentInsetAdjustmentBehavior = .never
         w.isOpaque = false
@@ -93,8 +102,8 @@ final class BoxSession: NSObject, ObservableObject {
         web = w
         phase = .open(address)
         var first = target
-        if let pairing, var c = URLComponents(url: target, resolvingAgainstBaseURL: false) { c.percentEncodedFragment = pairing; first = c.url ?? target }
-        pairing = nil // a pairing code works once
+        if let fragment, var c = URLComponents(url: target, resolvingAgainstBaseURL: false) { c.percentEncodedFragment = fragment; first = c.url ?? target }
+        fragment = nil // a pairing code works once
         w.load(URLRequest(url: first))
     }
 
@@ -102,12 +111,12 @@ final class BoxSession: NSObject, ObservableObject {
     func resumed() {
         guard case .open(let a) = phase, let r = relay, !r.isOpen else { return }
         Task {
-            let port = try? await r.start(preferring: a.relayPort ?? page?.port.map(UInt16.init))
+            let port = try? await r.start(preferring: page?.port.map(UInt16.init) ?? a.relayPort)
             if port == nil || port.map(Int.init) != page?.port { connect() }
         }
     }
 
-    func close() { work?.cancel(); closePage() }
+    func close() { work?.cancel(); following?.cancel(); closePage() }
 
     private func closePage() {
         if case .running(let d, _) = download { d.cancel(); download = nil }
@@ -179,10 +188,11 @@ extension BoxSession: WKNavigationDelegate, WKUIDelegate {
         guard let frame = a.targetFrame else { return .allow }
         if isOurs(u) || u.scheme == "about" { return .allow }
         if !frame.isMainFrame { return ["blob", "data"].contains(u.scheme) ? .allow : .cancel }
-        // A few buttons of the page lead away in the same window (its Secure address). A script can do that too, without a tap, so the person is asked.
-        if ["https", "http"].contains(u.scheme), question == nil {
-            Task { if await ask(String(localized: "Open \(u.host() ?? "") in your browser?"), cancels: true) { outside(u) } }
-        }
+        // Links to other boxes and a few buttons of the page lead away in the same window. A script can do that too, without a tap.
+        // `linkActivated` alone does not tell: WebKit says it for a script's `click()` as well (measured on iOS 27.2), so a finger must have been there too.
+        let tapped = a.navigationType == .linkActivated && touched.map { ContinuousClock.now - $0 < .seconds(1.5) } ?? false
+        touched = nil // one tap, one link
+        if question == nil { leave(to: u, tapped: tapped, sameWindow: true) }
         return .cancel
     }
 
@@ -192,11 +202,38 @@ extension BoxSession: WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ w: WKWebView, createWebViewWith c: WKWebViewConfiguration, for a: WKNavigationAction, windowFeatures f: WKWindowFeatures) -> WKWebView? {
-        if let u = a.request.url { if isOurs(u) { w.load(a.request) } else { outside(u) } }
+        if let u = a.request.url { if isOurs(u) { w.load(a.request) } else { leave(to: u, tapped: true, sameWindow: false) } }
         return nil
     }
 
-    private func outside(_ u: URL) { if u.scheme == "https" || u.scheme == "http" { openOutside(u) } }
+    /// A link that leaves this box: another box is shown in this app, everything else in the browser. Nothing switches boxes or leaves the app without a tap or a yes.
+    /// What leaves the app in the page's own window is asked about even after a tap, as before.
+    private func leave(to u: URL, tapped: Bool, sameWindow: Bool) {
+        guard u.scheme == "https" || u.scheme == "http" else { return }
+        if let box = store.box(at: u), box.id != boxID {
+            following?.cancel()
+            if tapped { openBox(box.id, BoxAddress.place(in: u)); return }
+            following = Task { if await ask(String(localized: "Open \(box.name)?"), cancels: true), !Task.isCancelled { openBox(box.id, BoxAddress.place(in: u)) } }
+            return
+        }
+        // the page knows this box by its own address too: what is there is this page, on its own port when that is free again
+        if case .open(let a) = phase, BoxAddress.parse(u.absoluteString)?.base == a.url { fragment = BoxAddress.place(in: u); connect(); return }
+        // what listens on this device is another app, or a door of ours that is closed
+        if u.host() == "127.0.0.1" { return }
+        following?.cancel()
+        following = Task {
+            // a box nobody saved yet: one of these addresses, and it answers like one
+            if let base = BoxAddress.parse(u.absoluteString)?.base, BoxAddress.kind(of: base) != .other, let hello = try? await HelloClient.probe(base), hello.box_id != boxID {
+                guard !Task.isCancelled, question == nil, await ask(String(localized: "Open \(hello.name) in this app? It is added to your boxes."), cancels: true) else { return }
+                store.remember(hello, at: base)
+                openBox(hello.box_id, BoxAddress.place(in: u))
+                return
+            }
+            guard !Task.isCancelled else { return }
+            if sameWindow { guard question == nil, await ask(String(localized: "Open \(u.host() ?? "") in your browser?"), cancels: true) else { return } }
+            openOutside(u)
+        }
+    }
 
     func webView(_ w: WKWebView, runJavaScriptAlertPanelWithMessage m: String, initiatedByFrame f: WKFrameInfo) async { _ = await ask(m, cancels: false) }
     func webView(_ w: WKWebView, runJavaScriptConfirmPanelWithMessage m: String, initiatedByFrame f: WKFrameInfo) async -> Bool { await ask(m, cancels: true) }
@@ -244,4 +281,18 @@ extension BoxSession: WKDownloadDelegate {
         if let u = d.progress.fileURL { try? FileManager.default.removeItem(at: u) }
         if case .running(let mine, let name) = download, mine === d { download = .failed(String(localized: "\(name) was not downloaded: \(e.localizedDescription)")) }
     }
+}
+
+/// Sees a finger lifted from the page, and takes nothing away from it.
+private final class TouchWatch: UIGestureRecognizer {
+    private let lifted: () -> Void
+    init(_ lifted: @escaping () -> Void) {
+        self.lifted = lifted
+        super.init(target: nil, action: nil)
+        (cancelsTouchesInView, delaysTouchesEnded) = (false, false)
+    }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { lifted(); state = .failed }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { state = .failed }
+    override func canPrevent(_ other: UIGestureRecognizer) -> Bool { false }
+    override func canBePrevented(by other: UIGestureRecognizer) -> Bool { false }
 }

@@ -30,6 +30,7 @@ An Android beta (a signed APK) is in [skyctl-android](https://github.com/skyctl-
 
 - **Nearby boxes** announce themselves on the local network with Bonjour (mDNS, service `_skyctl._tcp`). The app lists them. iOS asks once for permission to use the local network. SkyCtl on a Mac or Windows computer does not announce itself: add it with one of the ways below.
 - **A QR code** from the box's screen (the camera is used only to read it).
+- **A link in a box's page**: *Open* on another box's card shows that box in this app too (it asks first if the box is new).
 - **A typed address**: a name (`skybox.local`), an IP address, a Tailscale name (`...ts.net`) or a Secure address. For Tailscale the Tailscale app must be connected on the phone.
 - The app asks the box who it is (`GET /api/hello`) before it saves anything, and remembers **every address** of a box. It asks them all at once and opens the best that answers: Secure address, local name, local IP, then Tailscale.
 

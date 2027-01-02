@@ -61,6 +61,12 @@ struct BoxAddress: Equatable {
         return isPrivate(host) ? .localName : .other
     }
 
+    /// The place in SkyCtl's page that a link names (`/monitor`), for the same place in this app. Never a pairing code: that is for the person to scan.
+    static func place(in url: URL) -> String? {
+        guard let f = url.fragment(percentEncoded: true), f.count <= 300, !f.contains("pair="), f.range(of: "^[A-Za-z0-9/&=%._~-]+$", options: .regularExpression) != nil else { return nil }
+        return f
+    }
+
     private static func isHostName(_ h: String) -> Bool {
         !h.isEmpty && h.count <= 253 && h.range(of: "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$", options: .regularExpression) != nil
             && (ipv4(h) != nil || h.range(of: "^[0-9.]+$", options: .regularExpression) == nil)
