@@ -142,6 +142,44 @@ final class StoreTests: XCTestCase {
     }
 }
 
+final class KeepingTests: XCTestCase {
+    func testADownloadFolderIsPerBoxOutOfTheBackupAndGoneWithTheBox() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let a = Downloads.folder(id: "b_e73acdca20bf", name: "skybox", in: root), b = Downloads.folder(id: "b_ffee11223344", name: "skybox", in: root)
+        XCTAssertEqual(a.lastPathComponent, "skybox (e73a)")
+        XCTAssertNotEqual(a, b, "two boxes of one name stay apart")
+        XCTAssertEqual(Downloads.folder(id: "b_1234", name: "../../x:y", in: root).deletingLastPathComponent().standardizedFileURL, root.standardizedFileURL, "a name cannot leave the folder")
+        try Downloads.prepare(a); try Downloads.prepare(b)
+        XCTAssertEqual(try a.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        try Data("x".utf8).write(to: a.appending(path: "f.fits"))
+        // the box was renamed after it had saved a file: its folder still goes
+        Downloads.remove(id: "b_e73acdca20bf", name: "a new name", in: root)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: a.path(percentEncoded: false)))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: b.path(percentEncoded: false)), "another box's files stay")
+    }
+
+    func testANoIsKeptPerBoxAndForgottenWithIt() throws {
+        let d = try XCTUnwrap(UserDefaults(suiteName: "skyctl.tests." + UUID().uuidString))
+        let url = URL(string: "https://x.ts.net")!
+        Declined.add(url, to: "b_1", in: d)
+        XCTAssertEqual(Declined.urls(of: "b_1", in: d), ["https://x.ts.net"])
+        XCTAssertEqual(Declined.urls(of: "b_2", in: d), [])
+        Declined.forget(box: "b_1", in: d)
+        XCTAssertEqual(Declined.urls(of: "b_1", in: d), [])
+    }
+
+    @MainActor func testANameThatDoesNotResolveIsSaidAndAskedAgainOnATap() {
+        let f = BoxFinder()
+        f.boxes = [NearbyBox(id: "b_a", name: "A", url: nil), NearbyBox(id: "b_b", name: "B", url: URL(string: "http://b.local:8080")!)]
+        f.unresolved("b_a"); f.unresolved("b_b")
+        XCTAssertTrue(f.boxes[0].unresolved)
+        XCTAssertFalse(f.boxes[1].unresolved, "a box with an address is not marked")
+        f.retry("b_a")
+        XCTAssertFalse(f.boxes[0].unresolved, "asked again")
+    }
+}
+
 final class RewriterTests: XCTestCase {
     private func make() -> RequestRewriter { RequestRewriter(local: "127.0.0.1:5000", target: "a.local:8080", secret: "s3") }
     private let ok = "Host: 127.0.0.1:5000\r\nCookie: x=1; skyctl_app_relay=s3; skyctl_session=abc\r\n"
@@ -243,11 +281,33 @@ final class RelayTests: XCTestCase {
         relay.stop()
     }
 
-    func testABoxThatIsGoneIsSaid() async throws {
+    func testABoxThatIsGoneIsSaidInWordsThePageShowsAndTheAppHears() async throws {
         let relay = Relay(to: URL(string: "http://127.0.0.1:1/")!)!
+        let said = Heard()
+        relay.onReach = { said.add($0 ? "up" : "down") }
         let port = try await relay.start(preferring: nil)
-        let (_, code) = try await get(port, cookie: relay.secret)
-        XCTAssertEqual(code, 502)
+        var rq = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/x")!)
+        rq.setValue("\(RequestRewriter.cookie)=\(relay.secret)", forHTTPHeaderField: "Cookie")
+        rq.httpShouldHandleCookies = false
+        let (body, r) = try await URLSession(configuration: .ephemeral).data(for: rq)
+        let http = r as! HTTPURLResponse
+        // a 502 and not a 503: the page reads a 503 of a sign-in as "the box is locked"; its `error` is what it shows
+        XCTAssertEqual(http.statusCode, 502)
+        XCTAssertEqual(http.value(forHTTPHeaderField: "X-SkyCtl-Relay"), "box-unreachable")
+        XCTAssertEqual(String(decoding: body, as: UTF8.self), Relay.unreachableBody)
+        XCTAssertEqual(said.all, ["down"])
+        relay.stop()
+    }
+
+    func testTheAppHearsWhenTheBoxAnswersAgain() async throws {
+        let to = Int(server.port!.rawValue)
+        let relay = Relay(to: URL(string: "http://127.0.0.1:\(to)/")!)!
+        let said = Heard()
+        relay.onReach = { said.add($0 ? "up" : "down") }
+        let port = try await relay.start(preferring: nil)
+        _ = try await get(port, cookie: relay.secret)
+        _ = try await get(port, cookie: relay.secret)
+        XCTAssertEqual(said.all, ["up"], "said once, at the change")
         relay.stop()
     }
 }
@@ -260,7 +320,8 @@ final class WarmUp: NSObject, WKNavigationDelegate, @unchecked Sendable {
 }
 
 final class Heard: @unchecked Sendable {
-    private let lock = NSLock(); private var items: [String] = []
+    private let lock = NSLock(); private var items: [String] = []; private var kept: [NWConnection] = []
+    func keep(_ c: NWConnection) { lock.withLock { kept.append(c) } }
     func add(_ s: String) { lock.withLock { items.append(s) } }
     var all: [String] { lock.withLock { items } }
 }
@@ -269,12 +330,20 @@ final class Heard: @unchecked Sendable {
 @MainActor
 final class PageTests: XCTestCase {
     /// Opens a page that holds `script`, lets it run, and returns what the app wanted to open outside.
-    private func run(_ script: String, then: (BoxSession) async throws -> Void) async throws {
+    /// `docs` hears of every load of the page itself; `holdFirstPage`: the box takes the first request for the page and says nothing (a load that stays "loading").
+    private func run(_ script: String, pings: Heard? = nil, docs: Heard? = nil, holdFirstPage: Bool = false, then: (BoxSession) async throws -> Void) async throws {
         let server = try NWListener(using: .tcp, on: .any)
+        let held = Heard()
         server.newConnectionHandler = { c in
             c.start(queue: .global())
             c.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { d, _, _, _ in
                 let path = String(decoding: d ?? Data(), as: UTF8.self).split(separator: " ").dropFirst().first ?? ""
+                if path.hasPrefix("/ping") { pings?.add(String(path)) }
+                if path == "/" {
+                    docs?.add("/")
+                    // the connection is kept and never answered
+                    if holdFirstPage, docs?.all.count == 1 { held.keep(c); return }
+                }
                 let (type, body) = path == "/api/hello" ? ("application/json", #"{"box_id":"b_t","name":"T"}"#) : ("text/html", "<!doctype html><title>page</title><script>\(script)</script>")
                 c.send(content: Data("HTTP/1.1 200 OK\r\nContent-Type: \(type)\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)".utf8), contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in })
             }
@@ -327,6 +396,107 @@ final class PageTests: XCTestCase {
             try await until { !opened.isEmpty }
             XCTAssertEqual(opened.map(\.absoluteString), ["https://outside.example/x"])
             XCTAssertEqual(s.web?.title, "page")
+        }
+    }
+
+    /// The page asks the box every 100 ms. Whatever iOS does to the relay's door in the background, nothing may leave the page between `pause()` and the door being ours again.
+    func testThePageSendsNothingFromTheBackgroundUntilTheDoorIsOursAgain() async throws {
+        let pings = Heard()
+        try await run("setInterval(() => fetch('/ping?' + Date.now()).catch(() => {}), 100)", pings: pings) { s in
+            try await until(timeout: .seconds(30), "pings") { pings.all.count >= 3 }
+            s.pause()
+            // requests already on their way arrive; after them, nothing
+            var n = pings.all.count
+            for _ in 0..<5 { try await Task.sleep(for: .milliseconds(300)); let now = pings.all.count; if now == n { break }; n = now }
+            try await Task.sleep(for: .seconds(1.5))
+            XCTAssertEqual(pings.all.count, n, "a blocked page sent a request")
+            s.resumed()
+            try await until(timeout: .seconds(30), "the page to ask again") { pings.all.count > n }
+        }
+    }
+
+    func testAStrangerOnTheRelaysPortNeverHearsFromThePage() async throws {
+        let pings = Heard(), strangers = Heard()
+        try await run("setInterval(() => fetch('/ping?' + Date.now()).catch(() => {}), 100)", pings: pings) { s in
+            try await until(timeout: .seconds(30), "pings") { pings.all.count >= 3 }
+            let oldPort = try XCTUnwrap(s.relay?.doorPort)
+            s.pause()
+            s.relay!.stop()
+            // another app takes the port
+            let tcp = NWProtocolTCP.Options()
+            let params = NWParameters(tls: nil, tcp: tcp)
+            params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: oldPort)!)
+            params.allowLocalEndpointReuse = true
+            var stranger: NWListener?
+            for _ in 0..<50 where stranger == nil {
+                if let l = try? NWListener(using: params) {
+                    l.newConnectionHandler = { c in strangers.add("connection"); c.cancel() }
+                    let up = expectation(description: "stranger")
+                    l.stateUpdateHandler = { if $0 == .ready { up.fulfill() } }
+                    l.start(queue: .global())
+                    if await XCTWaiter.fulfillment(of: [up], timeout: 1) == .completed { stranger = l } else { l.cancel() }
+                }
+                if stranger == nil { try await Task.sleep(for: .milliseconds(100)) }
+            }
+            let held = try XCTUnwrap(stranger, "the test could not take the port")
+            defer { held.cancel() }
+            s.resumed()
+            // the session loads the page again from a relay of its own, on another port
+            try await until(timeout: .seconds(30), "a new relay") { (s.relay?.doorPort).map { $0 != oldPort } ?? false }
+            try await Task.sleep(for: .seconds(1))
+            XCTAssertEqual(strangers.all, [], "the page reached the other app")
+        }
+    }
+
+    /// The owner's first open on a real iPhone: the box stayed "loading" until he went back and opened it again.
+    func testAFirstLoadThatStaysLoadingIsAskedAgainByItself() async throws {
+        BoxSession.loadGrace = .seconds(1)
+        defer { BoxSession.loadGrace = .seconds(12) }
+        let docs = Heard()
+        try await run("", docs: docs, holdFirstPage: true) { s in
+            XCTAssertEqual(s.web?.title, "page")
+            XCTAssertGreaterThanOrEqual(docs.all.count, 2, "the page was asked for again")
+        }
+    }
+
+    /// The owner's switch away and back: the door was dead, the page dimmed with "did not answer" and stayed so.
+    func testAPageWhoseDoorDiedInTheBackgroundIsRebuiltAndLoadedOnce() async throws {
+        let docs = Heard(), pings = Heard()
+        try await run("setInterval(() => fetch('/ping?' + Date.now()).catch(() => {}), 100)", pings: pings, docs: docs) { s in
+            try await until(timeout: .seconds(30), "pings") { pings.all.count >= 3 }
+            XCTAssertEqual(docs.all.count, 1)
+            let door = try XCTUnwrap(s.relay?.doorPort)
+            s.pause()
+            s.relay!.stop()
+            s.resumed()
+            try await until(timeout: .seconds(30), "the page to be loaded again") { docs.all.count == 2 }
+            XCTAssertEqual(s.relay?.doorPort, door, "the page's origin stays")
+            let n = pings.all.count
+            try await until(timeout: .seconds(30), "the page to ask again") { pings.all.count > n + 2 }
+            try await Task.sleep(for: .seconds(1))
+            XCTAssertEqual(docs.all.count, 2, "once")
+        }
+    }
+
+    func testAQuickLookAwayLeavesTheWorkingPageAlone() async throws {
+        let docs = Heard(), pings = Heard()
+        try await run("setInterval(() => fetch('/ping?' + Date.now()).catch(() => {}), 100)", pings: pings, docs: docs) { s in
+            try await until(timeout: .seconds(30), "pings") { pings.all.count >= 3 }
+            s.pause()
+            s.resumed()
+            let n = pings.all.count
+            try await until(timeout: .seconds(30), "the page to ask again") { pings.all.count > n + 2 }
+            XCTAssertEqual(docs.all.count, 1, "not loaded again")
+        }
+    }
+
+    func testAPromptOfThePageIsAskedAndAnswered() async throws {
+        try await run("setTimeout(() => { document.title = prompt('Name?', 'dflt') ?? 'cancelled' }, 300)") { s in
+            try await until(timeout: .seconds(30), "the question") { s.question != nil }
+            XCTAssertEqual(s.question?.text, "Name?"); XCTAssertEqual(s.question?.asksText, true); XCTAssertEqual(s.reply, "dflt")
+            s.reply = "typed"
+            s.question?.answer(true)
+            try await until(timeout: .seconds(30), "the page to have the answer") { s.web?.title == "typed" }
         }
     }
 
