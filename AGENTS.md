@@ -1,6 +1,6 @@
 # Working on SkyCtl for iPhone and iPad (for coding agents and new contributors)
 
-A thin SwiftUI shell around the web app that a SkyCtl box serves. It finds boxes (Bonjour, QR code, typed address), remembers them, and opens the box's page in a `WKWebView`, with a loopback relay in front of plain-http boxes. Read [README.md](README.md) and the [ADRs](docs/adr/README.md) first; [docs/releasing.md](docs/releasing.md) covers releases. SkyCtl itself (the box, its API and web app) is [skyctl](https://github.com/skyctl-space/skyctl): its `AGENTS.md` and `docs/adr/` are the style this repository follows.
+A thin SwiftUI shell around the web app that a SkyCtl box serves. It finds boxes (Bonjour, QR code, typed address), remembers them, and opens the box's page in a `WKWebView`, with a loopback relay in front of plain-http boxes. Read [README.md](README.md) and the [ADRs](docs/adr/README.md) first; [docs/development.md](docs/development.md) covers build, test and layout, and [docs/releasing.md](docs/releasing.md) covers releases. SkyCtl itself (the box, its API and web app) is [skyctl](https://github.com/skyctl-space/skyctl): its `AGENTS.md` and `docs/adr/` are the style this repository follows.
 
 **The name is SkyCtl** in prose and on screen, never "Skyctl"; `skyctl` for paths and commands. It was called RustFlare up to 0.24; do not use that name here.
 
