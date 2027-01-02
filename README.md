@@ -2,7 +2,7 @@
 
 The iPhone and iPad app for [SkyCtl](https://github.com/skyctl-space/skyctl): it finds your SkyCtl box on the network, remembers it, and opens the box's own web page full screen. iOS and iPadOS 17 or later. The Android twin is [skyctl-android](https://github.com/skyctl-space/skyctl-android).
 
-Screenshots come from simulators, with boxes called "skybox" and "skybox-2".
+Screenshots show boxes called "skybox" and "skybox-2".
 
 | &nbsp; | &nbsp; | &nbsp; | &nbsp; | &nbsp; |
 | --- | --- | --- | --- | --- |
@@ -36,8 +36,6 @@ flowchart LR
 The app is a **public beta on TestFlight**, Apple's beta programme (iOS or iPadOS 17 or later): install Apple's free *TestFlight* app from the App Store, open the public beta link, then tap *Install*. The link will be here and on [skyctl.app/install](https://skyctl.app/install/#apps); until Apple has reviewed the first public beta they say "coming soon". TestFlight updates the app by itself. You need a running SkyCtl box: the app does nothing alone. How to connect to it and what differs from a browser: [The remote control apps](https://skyctl.app/skyctl/manual/guide/remote-control-apps/) in the manual.
 
 An Android beta (a signed APK) is in [skyctl-android](https://github.com/skyctl-space/skyctl-android/releases).
-
-**State:** works on a real iPhone (16 Pro Max) and in the iPhone and iPad simulators. Not tried yet: a real iPad, iOS 17, scanning a QR code with a real box, downloads and signing in with a password.
 
 ## How the app finds and keeps boxes
 
