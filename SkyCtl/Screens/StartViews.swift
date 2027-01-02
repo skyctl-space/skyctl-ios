@@ -78,7 +78,10 @@ struct NewsQuestion: View {
     @EnvironmentObject private var news: NewsStore
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("Show SkyCtl news here?", systemImage: "newspaper").font(.headline)
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Image(systemName: "newspaper").foregroundStyle(Color.skyAccent).accessibilityHidden(true)
+                Text("Show SkyCtl news here?").font(.headline).accessibilityAddTraits(.isHeader)
+            }
             Text("The app will fetch a small news file from skyctl.app. Nothing about you or your boxes is sent.")
                 .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Text("You can change this later in the menu.").font(.footnote).foregroundStyle(.secondary)
@@ -86,7 +89,7 @@ struct NewsQuestion: View {
                 HStack { yes; no }
                 VStack(alignment: .leading) { yes; no }
             }
-        }.padding(.vertical, 6)
+        }.padding(.top, 14).padding(.bottom, 10)
     }
     private var yes: some View { Button { news.set(true) } label: { Text("Yes, show news").foregroundStyle(.black) }.buttonStyle(.borderedProminent) }
     private var no: some View { Button("No thanks") { news.set(false) }.buttonStyle(.bordered) }

@@ -64,6 +64,10 @@ struct HomeView: View {
 
     private var list: some View {
         List(selection: $selected) {
+            // the news question first until it is answered, so a first launch sees it without scrolling (the switch stays in the menu)
+            if news.choice == .unasked {
+                Section { NewsQuestion() } header: { Text("SkyCtl news") }
+            }
             // a phone with nothing saved: the steps first (on an iPad they fill the detail column)
             if store.boxes.isEmpty && width == .compact {
                 Section { WelcomeView().padding(.vertical, 8) }
@@ -93,9 +97,6 @@ struct HomeView: View {
                 }
             } header: { Text("On this network") } footer: {
                 Text("A box somewhere else, or SkyCtl on a Mac or Windows computer, is not found by itself: add it with + and its address or QR code.")
-            }
-            if news.choice == .unasked {
-                Section { NewsQuestion() }
             }
             if news.choice == .on && !news.items.isEmpty {
                 Section {

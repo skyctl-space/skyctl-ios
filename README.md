@@ -28,7 +28,7 @@ An Android beta (a signed APK) is in [skyctl-android](https://github.com/skyctl-
 
 ## The start screen
 
-With no box saved, the app opens on a start screen: what the app is, three steps (get a SkyCtl box, join its Wi-Fi or hotspot, open it here) and a button to [the install page](https://skyctl.app/install/), with the search for boxes on the network below them (on an iPad the steps fill the right-hand column). Once a box is saved, the list is as before; *Getting started* in the menu (the ⋯ button) shows the steps again. The same menu has the *Show SkyCtl news* switch and a link to the privacy page. The new texts are in English, Spanish and French (`SkyCtl/Localizable.xcstrings`); the rest of the app's own texts are still English only.
+With no box saved, the app opens on a start screen: what the app is, three steps (get a SkyCtl box, join its Wi-Fi or hotspot, open it here) and a button to [the install page](https://skyctl.app/install/), with the search for boxes on the network below them (on an iPad the steps fill the right-hand column). Until the news question is answered, its card is the first thing on the list. Once a box is saved, the list is as before; *Getting started* in the menu (the ⋯ button) shows the steps again. The same menu has the *Show SkyCtl news* switch and a link to the privacy page. All of the app's own texts are in English, Spanish and French (`SkyCtl/Localizable.xcstrings`); it follows the device's language.
 
 ## How the app finds and keeps boxes
 
