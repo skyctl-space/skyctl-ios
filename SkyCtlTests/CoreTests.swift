@@ -23,7 +23,7 @@ final class AddressTests: XCTestCase {
         let c = URLSessionConfiguration.ephemeral
         c.timeoutIntervalForRequest = 1
         let session = URLSession(configuration: c)
-        for host in ["test-x.local", "testx", "test-x.lan", "test-x.home.arpa", "test-x.internal", "192.168.254.254", "100.127.255.254"] {
+        for host in ["test-x.local", "testx", "test-x.lan", "test-x.home.arpa", "test-x.internal", "192.168.254.254", "10.254.254.254", "172.31.254.254", "169.254.254.254", "100.64.0.1", "100.127.255.254"] {
             XCTAssertNotNil(BoxAddress.parse(host), host)
             do { _ = try await session.data(from: URL(string: "http://\(host)/")!) } catch { XCTAssertNotEqual((error as? URLError)?.code, .appTransportSecurityRequiresSecureConnection, host) }
         }
@@ -342,5 +342,52 @@ final class SideMarginTests: XCTestCase {
         XCTAssertEqual(SideMargin.edge(leading: 0, trailing: 62, short: true), .trailing)
         XCTAssertNil(SideMargin.edge(leading: 0, trailing: 0, short: true)) // an iPhone with a Home button
         XCTAssertNil(SideMargin.edge(leading: 62, trailing: 62, short: false))
+    }
+}
+
+/// What the store and App Review read from the app's own files: the manifest, the keys of the plist, the local-network rules.
+final class StoreReadinessTests: XCTestCase {
+    private func plist(_ name: String, in bundle: Bundle = .main) throws -> [String: Any] {
+        let url = try XCTUnwrap(bundle.url(forResource: name, withExtension: name == "PrivacyInfo" ? "xcprivacy" : "plist"), name)
+        return try XCTUnwrap(PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil) as? [String: Any])
+    }
+
+    func testPrivacyManifestSaysNothingIsCollectedOrTracked() throws {
+        let m = try plist("PrivacyInfo")
+        XCTAssertEqual(m["NSPrivacyTracking"] as? Bool, false)
+        XCTAssertEqual((m["NSPrivacyTrackingDomains"] as? [Any])?.count, 0)
+        XCTAssertEqual((m["NSPrivacyCollectedDataTypes"] as? [Any])?.count, 0)
+        let used = (m["NSPrivacyAccessedAPITypes"] as? [[String: Any]] ?? []).reduce(into: [String: [String]]()) { $0[$1["NSPrivacyAccessedAPIType"] as? String ?? ""] = $1["NSPrivacyAccessedAPITypeReasons"] as? [String] }
+        XCTAssertEqual(used["NSPrivacyAccessedAPICategoryUserDefaults"], ["CA92.1"])
+        XCTAssertEqual(used["NSPrivacyAccessedAPICategoryDiskSpace"], ["E174.1"])
+    }
+
+    func testATSIsNotOpenedUpAndKeepsOnlyWhatIsNeeded() throws {
+        let info = try XCTUnwrap(Bundle.main.infoDictionary)
+        let ats = try XCTUnwrap(info["NSAppTransportSecurity"] as? [String: Any])
+        XCTAssertNil(ats["NSAllowsArbitraryLoads"]); XCTAssertNil(ats["NSAllowsArbitraryLoadsInWebContent"])
+        XCTAssertEqual(ats["NSAllowsLocalNetworking"] as? Bool, true)
+        // NSAllowsLocalNetworking already covers 10/8, 172.16/12, 192.168/16 and 169.254/16 (the test above proves it); only the tailnet range 100.64/10 needs its own key
+        let domains = try XCTUnwrap(ats["NSExceptionDomains"] as? [String: [String: Any]])
+        XCTAssertEqual(Set(domains.keys), ["lan", "home.arpa", "internal", "100.64.0.0/10"])
+        for (name, d) in domains { if name.contains("/") == false { XCTAssertEqual(d["NSIncludesSubdomains"] as? Bool, true) }; XCTAssertEqual(d["NSExceptionAllowsInsecureHTTPLoads"] as? Bool, true) }
+    }
+
+    func testEncryptionIsExemptAndBonjourIsTheServiceTheFinderBrowses() throws {
+        let info = try XCTUnwrap(Bundle.main.infoDictionary)
+        XCTAssertEqual(info["ITSAppUsesNonExemptEncryption"] as? Bool, false)
+        XCTAssertEqual(info["NSBonjourServices"] as? [String], ["_skyctl._tcp"])
+        for key in ["NSLocalNetworkUsageDescription", "NSCameraUsageDescription", "NSLocationWhenInUseUsageDescription"] { XCTAssertFalse((info[key] as? String ?? "").isEmpty, key) }
+    }
+
+    func testPrivateNamesAreAcceptedAndThisDeviceIsNot() {
+        for h in ["http://box.lan", "http://box.sub.home.arpa:8080", "http://box.internal", "http://box.local"] { XCTAssertNotNil(BoxAddress.parse(h), h) }
+        for h in ["http://127.0.0.1:8080", "127.0.0.1", "http://localhost", "http://127.255.255.254"] { XCTAssertNil(BoxAddress.parse(h), h) }
+        XCTAssertNil(BoxAddress.parse("http://box.example.lan.example.com"))
+    }
+
+    func testBonjourNamesLoseBidiAndControlCharacters() {
+        XCTAssertEqual(Hello.clean("Roof\u{202E}gnp\u{200B}\u{2066}x\u{0}\u{1B}[2J"), "Roofgnpx[2J")
+        XCTAssertEqual(Hello.clean("\u{202E}\u{200F}"), "")
     }
 }

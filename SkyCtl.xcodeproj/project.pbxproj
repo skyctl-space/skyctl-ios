@@ -2,7 +2,7 @@
 {
 	archiveVersion = 1; classes = {}; objectVersion = 77;
 	objects = {
-		B00000000000000000000001 = {isa = PBXProject; attributes = {LastUpgradeCheck = 2730; }; buildConfigurationList = B00000000000000000000020; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base); mainGroup = B00000000000000000000002; productRefGroup = B00000000000000000000003; projectDirPath = ""; projectRoot = ""; targets = (B00000000000000000000010, B00000000000000000000011);};
+		B00000000000000000000001 = {isa = PBXProject; attributes = {LastUpgradeCheck = 2730; }; buildConfigurationList = B00000000000000000000020; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, es, fr, Base); mainGroup = B00000000000000000000002; productRefGroup = B00000000000000000000003; projectDirPath = ""; projectRoot = ""; targets = (B00000000000000000000010, B00000000000000000000011);};
 		B00000000000000000000002 = {isa = PBXGroup; children = (B00000000000000000000004, B00000000000000000000005, B00000000000000000000003); sourceTree = "<group>";};
 		B00000000000000000000003 = {isa = PBXGroup; children = (B00000000000000000000006, B00000000000000000000007); name = Products; sourceTree = "<group>";};
 		B00000000000000000000004 = {isa = PBXFileSystemSynchronizedRootGroup; path = SkyCtl; sourceTree = "<group>";};
