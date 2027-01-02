@@ -5,7 +5,10 @@ import WebKit
 struct HomeView: View {
     @EnvironmentObject private var store: BoxStore
     @EnvironmentObject private var finder: BoxFinder
+    @EnvironmentObject private var news: NewsStore
     @Environment(\.scenePhase) private var scene
+    @Environment(\.horizontalSizeClass) private var width
+    @State private var showSteps = false
     @State private var selected: String?
     @State private var pairing: String?
     @State private var columns = NavigationSplitViewVisibility.all
@@ -17,19 +20,26 @@ struct HomeView: View {
         NavigationSplitView(columnVisibility: $columns) {
             list
                 .navigationTitle("SkyCtl")
-                .toolbar { Button("Add", systemImage: "plus") { adding = AddRequest() } }
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) { menu }
+                    ToolbarItem(placement: .primaryAction) { Button("Add", systemImage: "plus") { adding = AddRequest() } }
+                }
         } detail: {
             if let id = selected, store.box(id) != nil {
                 BoxView(session: BoxSession(boxID: id, store: store, pairing: pairing), columns: $columns) { selected = nil }.id(id + (pairing ?? ""))
+            } else if store.boxes.isEmpty {
+                // an iPad with nothing saved: the steps take the big column, the list beside them looks for boxes
+                ScrollView { WelcomeView(large: true).padding(32).frame(maxWidth: .infinity) }
             } else {
                 ContentUnavailableView("Choose a box", systemImage: "scope", description: Text("Your SkyCtl boxes are in the list."))
             }
         }
         .sheet(item: $adding) { AddBoxView(request: $0) { id, code in pairing = code; selected = id }.tint(.skyAccent) }
+        .sheet(isPresented: $showSteps) { WelcomeSheet().tint(.skyAccent) }
         .sheet(item: $info) { box in BoxInfoView(boxID: box.id) { if selected == box.id { selected = nil } } }
         .alert("SkyCtl", isPresented: Binding(get: { store.problem != nil }, set: { if !$0 { store.problem = nil } })) { Button("OK") {} } message: { Text(store.problem ?? "") }
         .onChange(of: scene, initial: true) { _, now in
-            if now == .active { finder.start(); Task { await check() } } else if now == .background { finder.stop() }
+            if now == .active { if browse { finder.start() }; Task { await check() }; Task { await news.refresh(force: false) } } else if now == .background { finder.stop() }
         }
         .onChange(of: selected) { _, now in
             // upright, an iPad gives the page the whole width; with nothing open the list is what there is to see
@@ -41,10 +51,27 @@ struct HomeView: View {
         #endif
     }
 
+    /// Debug builds can be started without looking at the network (screenshots from the command line: no permission question on top).
+    private var browse: Bool {
+        #if DEBUG
+        return !UserDefaults.standard.bool(forKey: "noBrowse")
+        #else
+        return true
+        #endif
+    }
+
     private var nearby: [NearbyBox] { finder.boxes.filter { store.box($0.id) == nil } }
 
     private var list: some View {
         List(selection: $selected) {
+            // the news question first until it is answered, so a first launch sees it without scrolling (the switch stays in the menu)
+            if news.choice == .unasked {
+                Section { NewsQuestion() } header: { Text("SkyCtl news") }
+            }
+            // a phone with nothing saved: the steps first (on an iPad they fill the detail column)
+            if store.boxes.isEmpty && width == .compact {
+                Section { WelcomeView().padding(.vertical, 8) }
+            }
             if !store.boxes.isEmpty {
                 Section("My boxes") {
                     ForEach(store.boxes) { box in
@@ -71,8 +98,22 @@ struct HomeView: View {
             } header: { Text("On this network") } footer: {
                 Text("A box somewhere else, or SkyCtl on a Mac or Windows computer, is not found by itself: add it with + and its address or QR code.")
             }
+            if news.choice == .on && !news.items.isEmpty {
+                Section {
+                    ForEach(news.items) { NewsRow(item: $0) }
+                } header: { Text("SkyCtl news") } footer: { Text("From skyctl.app. Switch it off in the menu.") }
+            }
         }
-        .refreshable { await check() }
+        .refreshable { await check(); await news.refresh(force: true) }
+    }
+
+    /// The steps again, and the news switch.
+    private var menu: some View {
+        Menu {
+            Button("Getting started", systemImage: "questionmark.circle") { showSteps = true }
+            Toggle(isOn: Binding(get: { news.choice == .on }, set: { news.set($0) })) { Label("Show SkyCtl news", systemImage: "newspaper") }
+            Link(destination: URL(string: "https://skyctl.app/privacy/")!) { Label("Privacy", systemImage: "hand.raised") }
+        } label: { Label("More", systemImage: "ellipsis.circle") }
     }
 
     private func row(_ box: SavedBox) -> some View {

@@ -418,3 +418,88 @@ final class StoreReadinessTests: XCTestCase {
         XCTAssertEqual(Hello.clean("\u{202E}\u{200F}"), "")
     }
 }
+
+final class NewsTests: XCTestCase {
+    private func file(_ items: String, version: Int = 1) -> Data { Data(#"{"version":\#(version),"updated":"2027-01-02","items":[\#(items)]}"#.utf8) }
+    private let good = #"{"id":"a-1.0","date":"2027-01-02","title":"A title","summary":"A line.","url":"https://skyctl.app/install/"}"#
+
+    func testAGoodItemIsReadAndTheRestIgnored() throws {
+        let items = try XCTUnwrap(NewsFeed.parse(file(good + #",{"id":"b","date":"2027-01-01","title":"B","summary":"","url":"https://github.com/skyctl-space","extra":1}"#), appVersion: "0.1.0"))
+        XCTAssertEqual(items.map(\.id), ["a-1.0", "b"])
+        XCTAssertEqual(items[0].url.absoluteString, "https://skyctl.app/install/")
+    }
+
+    func testWhatIsDropped() throws {
+        let bad = [
+            #"{"id":"h","date":"2027-01-02","title":"t","url":"http://skyctl.app/"}"#,
+            #"{"id":"o","date":"2027-01-02","title":"t","url":"https://evil.example/"}"#,
+            #"{"id":"j","date":"2027-01-02","title":"t","url":"javascript:alert(1)"}"#,
+            #"{"id":"u","date":"2027-01-02","title":"t","url":"https://me:pw@skyctl.app/"}"#,
+            #"{"id":"A B","date":"2027-01-02","title":"t","url":"https://skyctl.app/"}"#,
+            #"{"id":"d","date":"yesterday","title":"t","url":"https://skyctl.app/"}"#,
+            #"{"id":"e","date":"2027-01-02","title":"","url":"https://skyctl.app/"}"#,
+            #"{"id":"n","date":"2027-01-02","title":5,"url":"https://skyctl.app/"}"#,
+            #"{"id":"v","date":"2027-01-02","title":"t","url":"https://skyctl.app/","min_app_version":"9.0.0"}"#,
+            good,
+        ].joined(separator: ",")
+        XCTAssertEqual(try XCTUnwrap(NewsFeed.parse(file(bad + "," + good), appVersion: "0.1.0")).map(\.id), ["a-1.0"], "the bad ones and the second a-1.0 go")
+        XCTAssertNil(NewsFeed.parse(file(good, version: 2), appVersion: "0.1.0"))
+        XCTAssertNil(NewsFeed.parse(Data("<html>".utf8), appVersion: "0.1.0"))
+    }
+
+    func testTextIsOneShortPlainLine() throws {
+        let long = String(repeating: "x", count: 500)
+        let item = try XCTUnwrap(NewsFeed.parse(file(#"{"id":"a","date":"2027-01-02","title":"<b>one\ntwo</b>","summary":"\#(long)","url":"https://skyctl.app/"}"#), appVersion: "0.1.0")?.first)
+        XCTAssertEqual(item.title, "<b>one two</b>", "kept as text, shown verbatim, never as HTML")
+        XCTAssertEqual(item.summary.count, 280)
+        XCTAssertEqual(try XCTUnwrap(NewsFeed.parse(file(Array(repeating: good, count: 1).joined() + "," + (0..<30).map { #"{"id":"n\#($0)","date":"2027-01-01","title":"t","url":"https://skyctl.app/"}"# }.joined(separator: ",")), appVersion: "0.1.0")).count, 20)
+    }
+
+    func testVersions() {
+        XCTAssertTrue(NewsFeed.older("0.1.0", than: "0.2.0"))
+        XCTAssertFalse(NewsFeed.older("0.10.0", than: "0.9.1"))
+        XCTAssertFalse(NewsFeed.older("1.0.0", than: "1.0.0"))
+        XCTAssertFalse(NewsFeed.older("junk", than: "1.0.0"))
+    }
+
+    func testTheRequestCarriesNothingAboutThePerson() {
+        let r = NewsFeed.request(appVersion: "0.1.0")
+        XCTAssertEqual(r.url?.absoluteString, "https://skyctl.app/news.json")
+        XCTAssertEqual(r.httpMethod, "GET")
+        XCTAssertFalse(r.httpShouldHandleCookies)
+        XCTAssertEqual(r.value(forHTTPHeaderField: "User-Agent"), "SkyCtl-iOS/0.1.0")
+        XCTAssertNil(r.httpBody)
+        let c = NewsFeed.session().configuration
+        XCTAssertNil(c.httpCookieStorage)
+        XCTAssertNil(c.urlCache)
+        XCTAssertFalse(c.httpShouldSetCookies)
+    }
+
+    @MainActor
+    func testNothingIsFetchedUntilYesAndAtMostOnceADay() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "news-test-\(UUID())"))
+        let cache = FileManager.default.temporaryDirectory.appending(path: "news-\(UUID()).json")
+        var asked = 0
+        let body = file(good)
+        let make = { NewsStore(defaults: defaults, cache: cache) { r in asked += 1; return (body, HTTPURLResponse(url: r.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!) } }
+        let news = make()
+        XCTAssertEqual(news.choice, .unasked)
+        await news.refresh(force: true)
+        XCTAssertEqual(asked, 0, "not asked yet: nothing is fetched")
+        news.set(false)
+        await news.refresh(force: true)
+        XCTAssertEqual(asked, 0, "no thanks: nothing is fetched")
+        news.set(true)
+        for _ in 0..<50 where asked == 0 { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(asked, 1)
+        XCTAssertEqual(news.items.map(\.id), ["a-1.0"])
+        await news.refresh(force: false)
+        XCTAssertEqual(asked, 1, "once a day")
+        await news.refresh(force: true)
+        XCTAssertEqual(asked, 2, "pull to refresh")
+        XCTAssertEqual(make().items.map(\.id), ["a-1.0"], "the copy is shown at the next start")
+        news.set(false)
+        XCTAssertTrue(news.items.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cache.path()), "off removes the copy")
+    }
+}

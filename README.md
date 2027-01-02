@@ -26,6 +26,10 @@ The app is a **public beta on TestFlight**, Apple's beta programme (iOS or iPadO
 
 An Android beta (a signed APK) is in [skyctl-android](https://github.com/skyctl-space/skyctl-android/releases).
 
+## The start screen
+
+With no box saved, the app opens on a start screen: what the app is, three steps (get a SkyCtl box, join its Wi-Fi or hotspot, open it here) and a button to [the install page](https://skyctl.app/install/), with the search for boxes on the network below them (on an iPad the steps fill the right-hand column). Until the news question is answered, its card is the first thing on the list. Once a box is saved, the list is as before; *Getting started* in the menu (the ⋯ button) shows the steps again. The same menu has the *Show SkyCtl news* switch and a link to the privacy page. All of the app's own texts are in English, Spanish and French (`SkyCtl/Localizable.xcstrings`); it follows the device's language.
+
 ## How the app finds and keeps boxes
 
 - **Nearby boxes** announce themselves on the local network with Bonjour (mDNS, service `_skyctl._tcp`). The app lists them. iOS asks once for permission to use the local network. SkyCtl on a Mac or Windows computer does not announce itself: add it with one of the ways below.
@@ -37,7 +41,7 @@ An Android beta (a signed APK) is in [skyctl-android](https://github.com/skyctl-
 
 ## Privacy
 
-The app sends nothing anywhere but to the box you chose. There is no analytics, no advertising, no tracking and no third-party code (`PrivacyInfo.xcprivacy` declares no tracking and no collected data). The camera is used to read a QR code; the local network to find your box; your location only if you ask the box to use the device's location. See [skyctl.app/privacy](https://skyctl.app/privacy/).
+The app sends nothing anywhere but to the box you chose, with one exception you choose yourself: **SkyCtl news**. The first time you open the app it asks whether to show news; if you say yes, it fetches one small file, `https://skyctl.app/news.json`, at most once a day and when you pull the list down, with no cookies and nothing about you, your device or your boxes ([ADR 0012](docs/adr/0012-an-opt-in-news-feed-from-skyctl-app.md)). Switch it off in the list's menu; the copy is then deleted. There is no analytics, no advertising, no tracking and no third-party code (`PrivacyInfo.xcprivacy` declares no tracking and no collected data). The camera is used to read a QR code; the local network to find your box; your location only if you ask the box to use the device's location. See [skyctl.app/privacy](https://skyctl.app/privacy/).
 
 ## Why the app has a relay
 
