@@ -22,9 +22,9 @@ flowchart LR
 
 ## Install the beta
 
-The iPhone and iPad beta is on **TestFlight**, Apple's beta programme. The public TestFlight link is coming soon and will be here and on [skyctl.app](https://skyctl.app). Open it on the iPhone or iPad, install TestFlight if asked, and tap **Install**. It needs iOS or iPadOS 17 or later.
+The app is a **public beta on TestFlight**, Apple's beta programme (iOS or iPadOS 17 or later): install Apple's free *TestFlight* app from the App Store, open the public beta link, then tap *Install*. The link will be here and on [skyctl.app/install](https://skyctl.app/install/#apps); until Apple has reviewed the first public beta they say "coming soon". TestFlight updates the app by itself. You need a running SkyCtl box: the app does nothing alone. How to connect to it and what differs from a browser: [The remote control apps](https://skyctl.app/skyctl/manual/guide/remote-control-apps/) in the manual.
 
-An Android beta (a signed APK) is in [skyctl-android](https://github.com/skyctl-space/skyctl-android).
+An Android beta (a signed APK) is in [skyctl-android](https://github.com/skyctl-space/skyctl-android/releases).
 
 ## How the app finds and keeps boxes
 
