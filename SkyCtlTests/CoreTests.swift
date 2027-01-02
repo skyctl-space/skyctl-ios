@@ -252,6 +252,13 @@ final class RelayTests: XCTestCase {
     }
 }
 
+final class WarmUp: NSObject, WKNavigationDelegate, @unchecked Sendable {
+    private let lock = NSLock(); private var done = false
+    var finished: Bool { lock.withLock { done } }
+    func webView(_ w: WKWebView, didFinish n: WKNavigation!) { lock.withLock { done = true } }
+    func webView(_ w: WKWebView, didFail n: WKNavigation!, withError e: Error) { lock.withLock { done = true } }
+}
+
 final class Heard: @unchecked Sendable {
     private let lock = NSLock(); private var items: [String] = []
     func add(_ s: String) { lock.withLock { items.append(s) } }
@@ -282,13 +289,32 @@ final class PageTests: XCTestCase {
         let s = BoxSession(boxID: "b_t", store: store)
         s.connect()
         defer { s.close() }
-        try await until { s.web?.title == "page" }
+        // the first page of a test process waits for WebKit's own processes and a new data store: 5 to 21 s were measured on a busy runner
+        try await until(timeout: .seconds(60), "the first page") { s.web?.title == "page" }
         try await then(s)
     }
-    private func until(_ what: () -> Bool) async throws {
-        for _ in 0..<100 { if what() { return }; try await Task.sleep(for: .milliseconds(100)) }
-        XCTFail("it did not happen")
+
+    /// WebKit's web content and network processes start once per test process; this pays that start before any test times a thing.
+    private static var warmed = false
+    override func setUp() async throws {
+        guard !Self.warmed else { return }
+        Self.warmed = true
+        let web = WKWebView(frame: .init(x: 0, y: 0, width: 100, height: 100), configuration: { let c = WKWebViewConfiguration(); c.websiteDataStore = .nonPersistent(); return c }())
+        let done = WarmUp()
+        web.navigationDelegate = done
+        web.loadHTMLString("<title>warm</title>", baseURL: nil)
+        try await until(timeout: .seconds(60), "WebKit to start") { done.finished }
     }
+
+    /// Waits for a condition, never for a time; stops the test (it throws) when the deadline passes, so no later assertion runs without the page.
+    private func until(timeout: Duration = .seconds(10), _ what: String = "it to happen", _ cond: () -> Bool) async throws {
+        let end = ContinuousClock.now + timeout
+        while !cond() {
+            guard ContinuousClock.now < end else { XCTFail("timed out waiting for \(what)"); throw Timeout() }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+    }
+    private struct Timeout: Error {}
 
     func testAScriptCannotLeaveWithoutAsking() async throws {
         try await run("setTimeout(() => { location.href = 'https://outside.example/x' }, 300)") { s in
@@ -328,6 +354,7 @@ final class PageTests: XCTestCase {
         try await run("setTimeout(() => { window.open('https://outside.example/'); location.href = 'data:text/html,<title>gone</title>' }, 300)") { s in
             var opened: [URL] = []
             s.openOutside = { opened.append($0) }
+            // the page is up (run() waited for its title); the script fires after 300 ms, so 2 s is the window in which nothing may happen
             try await Task.sleep(for: .seconds(2))
             XCTAssertEqual(opened, []); XCTAssertNil(s.question); XCTAssertEqual(s.web?.title, "page")
         }

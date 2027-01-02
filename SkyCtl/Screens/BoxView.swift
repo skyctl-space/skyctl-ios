@@ -13,6 +13,8 @@ struct BoxView: View {
     @AppStorage("keepAwake") private var keepAwake = true
     @Binding var columns: NavigationSplitViewVisibility
     @State private var insets = EdgeInsets()
+    /// How far the window's own controls (iPadOS 26 windowing) reach into the bar from the left.
+    @State private var controls: CGFloat = 0
     let leave: () -> Void
 
     init(session: @autoclosure @escaping () -> BoxSession, columns: Binding<NavigationSplitViewVisibility>, leave: @escaping () -> Void) {
@@ -86,8 +88,10 @@ struct BoxView: View {
             more
         }
         .labelStyle(BarIcon())
-        .padding(.horizontal, 6)
+        .padding(.leading, 6 + controls).padding(.trailing, 6)
         .frame(height: height == .compact ? 32 : 40)
+        // the system keeps its own bars clear of the window's close, minimise and resize buttons; this bar is ours, so it asks for the same room
+        .background { WindowControlsProbe(inset: $controls) }
     }
 
     @ViewBuilder private var content: some View {
@@ -191,4 +195,22 @@ private struct WebPage: UIViewRepresentable {
     let web: WKWebView
     func makeUIView(context: Context) -> WKWebView { web }
     func updateUIView(_ v: WKWebView, context: Context) {}
+}
+
+/// Reports how much of the leading edge of the view the window controls of an iPad window cover (0 in full screen, on an iPhone, and before iPadOS 26).
+private struct WindowControlsProbe: UIViewRepresentable {
+    @Binding var inset: CGFloat
+    final class Probe: UIView {
+        var report: (CGFloat) -> Void = { _ in }
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard #available(iOS 26.0, *) else { return }
+            let frame = layoutGuide(for: .margins(cornerAdaptation: .horizontal)).layoutFrame
+            let covered = max(0, frame.minX)
+            // the guide also keeps clear of the rounded corners; only the window controls are more than the corner's margin
+            DispatchQueue.main.async { [report] in report(covered) }
+        }
+    }
+    func makeUIView(context: Context) -> Probe { let v = Probe(); v.isUserInteractionEnabled = false; v.report = { [self] in if inset != $0 { inset = $0 } }; return v }
+    func updateUIView(_ v: Probe, context: Context) { v.report = { [self] in if inset != $0 { inset = $0 } } }
 }
