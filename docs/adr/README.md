@@ -17,3 +17,4 @@ Decisions that shape the SkyCtl iPhone and iPad app, in the short form of [skyct
 | [0009](0009-testflight-by-manual-signing-no-fastlane.md) | Betas go to TestFlight, signed by hand in CI, with no fastlane | Accepted |
 | [0010](0010-phones-are-not-locked-to-landscape.md) | Phones are not locked to landscape | Accepted |
 | [0011](0011-licence-mit.md) | MIT licence, like the rest of SkyCtl | Accepted |
+| [0012](0012-a-link-to-another-box-opens-in-the-app.md) | A link to another box opens in the app, and an address keeps its port | Proposed |

@@ -13,11 +13,14 @@ struct BoxView: View {
     @AppStorage("keepAwake") private var keepAwake = true
     @Binding var columns: NavigationSplitViewVisibility
     @State private var insets = EdgeInsets()
+    /// shows another box, at a place in its page
+    let open: (String, String?) -> Void
     let leave: () -> Void
 
-    init(session: @autoclosure @escaping () -> BoxSession, columns: Binding<NavigationSplitViewVisibility>, leave: @escaping () -> Void) {
+    init(session: @autoclosure @escaping () -> BoxSession, columns: Binding<NavigationSplitViewVisibility>, open: @escaping (String, String?) -> Void, leave: @escaping () -> Void) {
         _session = StateObject(wrappedValue: session())
         _columns = columns
+        self.open = open
         self.leave = leave
     }
 
@@ -34,7 +37,7 @@ struct BoxView: View {
         .background(Color.skyBackground)
         .toolbar(.hidden, for: .navigationBar)
         .navigationBarBackButtonHidden()
-        .onAppear { session.connect(); awake() }
+        .onAppear { session.openBox = open; session.connect(); awake() }
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = false; session.close() }
         .onChange(of: keepAwake) { awake() }
         .onChange(of: scene) { _, now in if now == .active { session.resumed(); awake() } }

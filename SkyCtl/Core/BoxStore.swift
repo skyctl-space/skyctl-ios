@@ -62,6 +62,16 @@ final class BoxStore: ObservableObject {
 
     func box(_ id: String) -> SavedBox? { boxes.first { $0.id == id } }
 
+    /// The box that a link in a page leads to: by an address we saved, or by the port this app gave it on 127.0.0.1 (how a page shown here names its own box).
+    func box(at url: URL) -> SavedBox? {
+        if url.scheme == "http", url.host() == "127.0.0.1" {
+            guard let p = url.port.flatMap(UInt16.init(exactly:)) else { return nil }
+            return boxes.first { $0.addresses.contains { $0.relayPort == p } }
+        }
+        guard let base = BoxAddress.parse(url.absoluteString)?.base else { return nil }
+        return boxes.first { $0.addresses.contains { $0.url == base } }
+    }
+
     /// Remembers that this box answered at this address.
     @discardableResult
     func remember(_ hello: Hello, at url: URL) -> SavedAddress {

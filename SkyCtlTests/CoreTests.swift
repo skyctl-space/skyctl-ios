@@ -44,6 +44,16 @@ final class AddressTests: XCTestCase {
     }
 }
 
+final class PlaceTests: XCTestCase {
+    func testALinkNamesAPlaceButNeverAPairingCode() {
+        func place(_ f: String) -> String? { BoxAddress.place(in: URL(string: "http://skybox.local/" + f)!) }
+        XCTAssertEqual(place("#fleet"), "fleet")
+        XCTAssertEqual(place("#settings/security"), "settings/security")
+        XCTAssertEqual(place("#/monitor&home=http%3A%2F%2F127.0.0.1%3A20001"), "/monitor&home=http%3A%2F%2F127.0.0.1%3A20001")
+        XCTAssertNil(place("")); XCTAssertNil(place("#pair=abcdefgh.secret")); XCTAssertNil(place("#" + String(repeating: "a", count: 400)))
+    }
+}
+
 final class ConnectorTests: XCTestCase {
     private let ip = URL(string: "http://10.0.0.2/")!, near = URL(string: "http://a.local/")!, tail = URL(string: "https://a.b.ts.net/")!
     private func hello(_ id: String = "b_1") -> Hello { Hello(box_id: id, name: "A", version: nil) }
@@ -262,7 +272,8 @@ final class Heard: @unchecked Sendable {
 @MainActor
 final class PageTests: XCTestCase {
     /// Opens a page that holds `script`, lets it run, and returns what the app wanted to open outside.
-    private func run(_ script: String, then: (BoxSession) async throws -> Void) async throws {
+    private var saved: BoxStore?
+    private func run(_ script: String, others: [Hello] = [], then: (BoxSession) async throws -> Void) async throws {
         let server = try NWListener(using: .tcp, on: .any)
         server.newConnectionHandler = { c in
             c.start(queue: .global())
@@ -279,6 +290,8 @@ final class PageTests: XCTestCase {
         defer { server.cancel() }
         let store = BoxStore(file: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString).appending(path: "boxes.json"))
         store.remember(Hello(box_id: "b_t", name: "T", version: nil), at: URL(string: "http://127.0.0.1:\(server.port!.rawValue)/")!)
+        saved = store
+        for o in others { store.remember(o, at: URL(string: "http://skybox.local:8080/")!) }
         let s = BoxSession(boxID: "b_t", store: store)
         s.connect()
         defer { s.close() }
@@ -288,6 +301,51 @@ final class PageTests: XCTestCase {
     private func until(_ what: () -> Bool) async throws {
         for _ in 0..<100 { if what() { return }; try await Task.sleep(for: .milliseconds(100)) }
         XCTFail("it did not happen")
+    }
+
+    func testALinkToASavedBoxOpensItInTheApp() async throws {
+        try await run("setTimeout(() => { location.href = 'http://skybox.local:8080/#/monitor&home=http%3A%2F%2F127.0.0.1%3A20001' }, 300)", others: [Hello(box_id: "b_u", name: "U", version: nil)]) { s in
+            var shown: [(String, String?)] = [], outside: [URL] = []
+            s.openBox = { shown.append(($0, $1)) }
+            s.openOutside = { outside.append($0) }
+            try await until { !shown.isEmpty }
+            XCTAssertEqual(shown.map(\.0), ["b_u"])
+            XCTAssertEqual(shown.first?.1, "/monitor&home=http%3A%2F%2F127.0.0.1%3A20001")
+            XCTAssertEqual(outside, []); XCTAssertNil(s.question); XCTAssertEqual(s.web?.title, "page")
+        }
+    }
+
+    /// The port is part of the page's origin: the page's settings and its keys for other boxes hang on it.
+    func testAPortTakenForNowIsNotForgotten() async throws {
+        try await run("") { s in
+            let port = UInt16(s.web!.url!.port!)
+            XCTAssertEqual(saved?.box("b_t")?.addresses.first?.relayPort, port)
+            s.close()
+            // another app on this device
+            let other = socket(AF_INET, SOCK_STREAM, 0); var on: Int32 = 1
+            setsockopt(other, SOL_SOCKET, SO_REUSEADDR, &on, socklen_t(MemoryLayout<Int32>.size))
+            defer { Darwin.close(other) }
+            var a = sockaddr_in()
+            (a.sin_family, a.sin_port, a.sin_addr.s_addr) = (sa_family_t(AF_INET), port.bigEndian, inet_addr("127.0.0.1"))
+            try await until { withUnsafePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(other, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } } == 0 }
+            XCTAssertEqual(listen(other, 1), 0)
+            s.connect()
+            try await until { s.web?.title == "page" }
+            XCTAssertNotEqual(s.web?.url?.port, Int(port))
+            XCTAssertEqual(saved?.box("b_t")?.addresses.first?.relayPort, port)
+        }
+    }
+
+    func testAPageNamesItsOwnBoxByItsPort() async throws {
+        let store = BoxStore(file: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString).appending(path: "boxes.json"))
+        let a = store.remember(Hello(box_id: "b_t", name: "T", version: nil), at: URL(string: "http://skybox.local/")!)
+        let first = Relay(to: a.url)!
+        let port = try await first.start(preferring: nil)
+        defer { first.stop() }
+        XCTAssertLessThan(port, 49_152)
+        store.setRelayPort(port, box: "b_t", address: a.id)
+        XCTAssertEqual(store.box(at: URL(string: "http://127.0.0.1:\(port)/#fleet")!)?.id, "b_t")
+        XCTAssertNil(store.box(at: URL(string: "http://127.0.0.1:\(port + 1)/#fleet")!))
     }
 
     func testAScriptCannotLeaveWithoutAsking() async throws {

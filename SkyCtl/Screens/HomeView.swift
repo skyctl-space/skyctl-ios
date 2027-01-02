@@ -7,7 +7,9 @@ struct HomeView: View {
     @EnvironmentObject private var finder: BoxFinder
     @Environment(\.scenePhase) private var scene
     @State private var selected: String?
-    @State private var pairing: String?
+    /// Where the box opens: a scanned pairing code, or the place a link named. For that box alone, and once.
+    @State private var place: Place?
+    private struct Place { let box: String; let fragment: String }
     @State private var columns = NavigationSplitViewVisibility.all
     @State private var adding: AddRequest?
     @State private var info: SavedBox?
@@ -20,12 +22,13 @@ struct HomeView: View {
                 .toolbar { Button("Add", systemImage: "plus") { adding = AddRequest() } }
         } detail: {
             if let id = selected, store.box(id) != nil {
-                BoxView(session: BoxSession(boxID: id, store: store, pairing: pairing), columns: $columns) { selected = nil }.id(id + (pairing ?? ""))
+                let fragment = place.flatMap { $0.box == id ? $0.fragment : nil }
+                BoxView(session: BoxSession(boxID: id, store: store, fragment: fragment), columns: $columns, open: show) { selected = nil }.id(id + (fragment ?? ""))
             } else {
                 ContentUnavailableView("Choose a box", systemImage: "scope", description: Text("Your SkyCtl boxes are in the list."))
             }
         }
-        .sheet(item: $adding) { AddBoxView(request: $0) { id, code in pairing = code; selected = id }.tint(.skyAccent) }
+        .sheet(item: $adding) { AddBoxView(request: $0) { show($0, $1) }.tint(.skyAccent) }
         .sheet(item: $info) { box in BoxInfoView(boxID: box.id) { if selected == box.id { selected = nil } } }
         .alert("SkyCtl", isPresented: Binding(get: { store.problem != nil }, set: { if !$0 { store.problem = nil } })) { Button("OK") {} } message: { Text(store.problem ?? "") }
         .onChange(of: scene, initial: true) { _, now in
@@ -34,12 +37,15 @@ struct HomeView: View {
         .onChange(of: selected) { _, now in
             // upright, an iPad gives the page the whole width; with nothing open the list is what there is to see
             columns = now == nil ? .all : .automatic
-            if now == nil { pairing = nil; Task { await check() } }
+            if place?.box != now { place = nil }
+            if now == nil { Task { await check() } }
         }
         #if DEBUG
         .task { if let text = UserDefaults.standard.string(forKey: "open") { adding = AddRequest(text: text, now: true) } }
         #endif
     }
+
+    private func show(_ id: String, _ fragment: String?) { place = fragment.map { Place(box: id, fragment: $0) }; selected = id }
 
     private var nearby: [NearbyBox] { finder.boxes.filter { store.box($0.id) == nil } }
 
