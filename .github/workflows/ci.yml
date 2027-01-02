@@ -37,7 +37,8 @@ jobs:
           # (a failure's own line is in the log; the pipe above keeps only the end)
       - name: Failed assertions
         if: failure()
-        run: grep -E "error: |Test Case .* failed|Executed [0-9]+ tests" build/test.log | tail -n 30 || true
+        run: |
+          grep -E "error: |Test Case .* failed|Executed [0-9]+ tests" build/test.log | tail -n 30 || true
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
