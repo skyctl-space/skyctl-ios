@@ -22,7 +22,7 @@ struct AddBoxView: View {
                     Text("In SkyCtl on another device: Settings, Security, to pair this one; or Settings, Remote access, for the Tailscale address.")
                 }
                 Section {
-                    TextField("skyctl.local", text: $text).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(.go).onSubmit { add() }
+                    TextField("skyctl.local", text: $text).accessibilityLabel("Box address").keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(.go).onSubmit { add() }
                     Button { add() } label: { HStack { Text("Connect"); Spacer(); if busy { ProgressView() } } }.disabled(busy || text.isEmpty)
                 } header: { Text("Or type its address") } footer: {
                     VStack(alignment: .leading, spacing: 6) {
@@ -66,10 +66,26 @@ struct AddBoxView: View {
 /// The camera, looking for a QR code. AVFoundation and not VisionKit: that one leaves out the older iPads that run iPadOS 17.
 struct ScannerView: View {
     let done: (String?) -> Void
+    @State private var torch = false
     var body: some View {
         CameraView(found: done).ignoresSafeArea()
             .overlay(alignment: .top) { Text("Point at the QR code in SkyCtl").padding(10).background(.black.opacity(0.6), in: .capsule).padding() }
             .overlay(alignment: .bottom) { Button("Cancel") { done(nil) }.buttonStyle(.borderedProminent).padding(30) }
+            .overlay(alignment: .bottomTrailing) {
+                // a printed code by a telescope at night
+                if Torch.exists { Button { torch.toggle(); Torch.set(torch) } label: { Label(torch ? LocalizedStringKey("Torch off") : LocalizedStringKey("Torch on"), systemImage: torch ? "flashlight.on.fill" : "flashlight.off.fill") }.labelStyle(.iconOnly).font(.title2).buttonStyle(.borderedProminent).tint(.gray).padding(30) }
+            }
+            .onDisappear { Torch.set(false) }
+    }
+}
+
+/// The camera's light, for a code that is not on a screen.
+private enum Torch {
+    static var exists: Bool { AVCaptureDevice.default(for: .video)?.hasTorch ?? false }
+    static func set(_ on: Bool) {
+        guard let d = AVCaptureDevice.default(for: .video), d.hasTorch, (try? d.lockForConfiguration()) != nil else { return }
+        d.torchMode = on ? .on : .off
+        d.unlockForConfiguration()
     }
 }
 

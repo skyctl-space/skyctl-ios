@@ -27,6 +27,7 @@ struct BoxView: View {
         VStack(spacing: 0) {
             if margin == nil { bar }
             // in a strip of its own, not over the page: it stays until it is answered, and the page has a STOP button
+            unreachable
             download
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -39,8 +40,9 @@ struct BoxView: View {
         .onAppear { session.connect(); awake() }
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = false; session.close() }
         .onChange(of: keepAwake) { awake() }
-        .onChange(of: scene) { _, now in if now == .active { session.resumed(); awake() } }
+        .onChange(of: scene) { _, now in if now == .active { session.resumed(); awake() } else if now == .background { session.pause() } }
         .alert(store.box(session.boxID)?.name ?? "SkyCtl", isPresented: Binding(get: { session.question != nil }, set: { if !$0 { session.question = nil } }), presenting: session.question) { q in
+            if q.asksText { TextField("", text: $session.reply).accessibilityLabel(q.text) }
             if q.cancels { Button("Cancel", role: .cancel) { q.answer(false) } }
             Button("OK") { q.answer(true) }
         } message: { Text($0.text) }
@@ -149,6 +151,18 @@ struct BoxView: View {
                 guard !UIAccessibility.isVoiceOverRunning, (try? await Task.sleep(for: .seconds(12))) != nil else { return }
                 withAnimation { session.offer = nil }
             }
+        }
+    }
+
+    /// The relay could not reach the box. A strip, like the downloads, so the page keeps its place; it goes by itself when the box answers.
+    @ViewBuilder private var unreachable: some View {
+        if session.boxDown {
+            card {
+                Image(systemName: "wifi.exclamationmark").foregroundStyle(.orange)
+                Text("\(store.box(session.boxID)?.name ?? "The box") is not answering. Trying again…").font(.subheadline).lineLimit(2)
+                Spacer()
+                Button("Retry") { session.retry() }
+            }.accessibilityElement(children: .combine)
         }
     }
 

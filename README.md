@@ -33,11 +33,11 @@ An Android beta (a signed APK) is in [skyctl-android](https://github.com/skyctl-
 - **A typed address**: a name (`skybox.local`), an IP address, a Tailscale name (`...ts.net`) or a Secure address. For Tailscale the Tailscale app must be connected on the phone.
 - The app asks the box who it is (`GET /api/hello`) before it saves anything, and remembers **every address** of a box. It asks them all at once and opens the best that answers: Secure address, local name, local IP, then Tailscale.
 
-**What is stored on the phone:** one small file, `boxes.json`, with each box's name, id and addresses. No password, key or pairing code is ever in it. Each address has its own website-data store (cookies, sign-in, the page's settings), so a sign-in never moves from one address to another; "Forget this box" removes them. Downloads go to the app's Documents folder (visible in the Files app).
+**What is stored on the phone:** one small file, `boxes.json`, with each box's name, id and addresses. No password, key or pairing code is ever in it. Each address has its own website-data store (cookies, sign-in, the page's settings), so a sign-in never moves from one address to another; "Forget this box" removes them, and the box's downloads too. Downloads go to a folder of the box in the app's Documents (`skybox (e73a)`, visible in the Files app), which iCloud does not back up ([ADR 0014](docs/adr/0014-downloads-in-a-folder-per-box-out-of-the-backup.md)).
 
 ## Privacy
 
-The app sends nothing anywhere but to the box you chose. There is no analytics, no advertising, no tracking and no third-party code (`PrivacyInfo.xcprivacy` declares no tracking and no collected data). The camera is used to read a QR code; the local network to find your box; your location only if you ask the box to use the device's location. See [skyctl.app/privacy](https://skyctl.app/privacy/).
+The app sends nothing anywhere but to the box you chose. There is no analytics, no advertising, no tracking and no third-party code (`PrivacyInfo.xcprivacy` declares no tracking and no collected data). The camera is used to read a QR code; the local network to find your box; your location only if you ask the box to use the device's location (iOS 27 asks in the box's name; before that iOS names the page's address, `127.0.0.1`, which is this app's own door; answer Allow). See [skyctl.app/privacy](https://skyctl.app/privacy/).
 
 ## Why the app has a relay
 
