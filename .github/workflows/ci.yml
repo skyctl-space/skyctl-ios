@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A newer push to the same branch or pull request replaces the run in progress.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Build and test (Xcode 27.2, iOS 27.2 simulator)
+    # The `xcode-27` image: macOS 27, Xcode 27.0 to 27.3, iOS 27 simulators (iPhone 18 Pro among them).
+    runs-on: xcode-27
+    timeout-minutes: 40
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          xcrun simctl list devices available | grep -E "iOS|iPhone 18 Pro" | head -20
+      - name: Unit tests (no signing)
+        run: |
+          set -o pipefail
+          xcodebuild -project SkyCtl.xcodeproj -scheme SkyCtl \
+            -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO \
+            -resultBundlePath build/result.xcresult test | tail -n 80
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: xcresult
+          path: build/result.xcresult
+          retention-days: 7
+
+  ci-passed:
+    name: CI passed
+    if: always()
+    needs: [test]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail if any job did not succeed
+        run: |
+          echo '${{ toJSON(needs) }}'
+          if [ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}" = "true" ]; then
+            echo "A job failed, was cancelled or was skipped." >&2
+            exit 1
+          fi
