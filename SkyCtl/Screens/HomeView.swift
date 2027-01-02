@@ -33,7 +33,8 @@ struct HomeView: View {
         }
         .onChange(of: selected) { _, now in
             // upright, an iPad gives the page the whole width; with nothing open the list is what there is to see
-            columns = now == nil ? .all : .automatic
+            // a list that stays over the page is in the way on an iPad on its side: the button in the page's bar brings it back
+            columns = now == nil ? .all : .detailOnly
             if now == nil { pairing = nil; Task { await check() } }
         }
         #if DEBUG
@@ -56,9 +57,14 @@ struct HomeView: View {
             }
             Section {
                 ForEach(nearby) { box in
-                    Button { if let u = box.url { adding = AddRequest(text: u.absoluteString, now: true) } } label: {
-                        HStack { Label(box.name, systemImage: "antenna.radiowaves.left.and.right"); Spacer(); if box.url == nil { ProgressView() } else { Text("Add").foregroundStyle(.tint) } }
-                    }.disabled(box.url == nil).foregroundStyle(.primary)
+                    Button { if let u = box.url { adding = AddRequest(text: u.absoluteString, now: true) } else { finder.retry(box.id) } } label: {
+                        HStack {
+                            Label { Text(box.name) } icon: { Image(systemName: "antenna.radiowaves.left.and.right").accessibilityHidden(true) }
+                            Spacer()
+                            if box.unresolved { Text("Not answering").font(.caption).foregroundStyle(.secondary) }
+                            else if box.url == nil { ProgressView() } else { Text("Add").foregroundStyle(.tint) }
+                        }
+                    }.disabled(box.url == nil && !box.unresolved).foregroundStyle(.primary)
                 }
                 if finder.denied {
                     VStack(alignment: .leading, spacing: 8) {
@@ -117,8 +123,14 @@ struct BoxInfoView: View {
             .navigationTitle(store.box(boxID)?.name ?? "").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { dismiss() } }
             .confirmationDialog("Forget this box?", isPresented: $sure, titleVisibility: .visible) {
-                Button("Forget", role: .destructive) { forgotten(); let gone = store.forget(boxID); dismiss(); Task { await WebStorage.erase(gone) } }
-            } message: { Text("Its addresses and sign-in are removed from this device. Nothing changes on the box.") }
+                Button("Forget", role: .destructive) {
+                    forgotten()
+                    // what the box saved on this device goes with it: its sign-in, its downloads and the addresses it was told No to
+                    Downloads.remove(id: boxID, name: store.box(boxID)?.name ?? "")
+                    Declined.forget(box: boxID)
+                    let gone = store.forget(boxID); dismiss(); Task { await WebStorage.erase(gone) }
+                }
+            } message: { Text("Its addresses, sign-in and downloaded files are removed from this device. Nothing changes on the box.") }
         }
     }
 }

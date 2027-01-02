@@ -12,12 +12,17 @@ final class Relay: @unchecked Sendable {
     private let queue = DispatchQueue(label: "skyctl.relay")
     private var listener: NWListener?
     private var pipes: [ObjectIdentifier: Pipe] = [:]
+    /// Said (on the relay's queue, once per change) when the box stops answering and when it answers again.
+    var onReach: (@Sendable (Bool) -> Void)?
+    private var reachable: Bool?
 
     init?(to base: URL) {
         guard base.scheme == "http", let h = base.host(), let p = NWEndpoint.Port(rawValue: UInt16(base.port ?? 80)) else { return nil }
         (host, port) = (NWEndpoint.Host(h), p)
         target = base.port.map { "\(h):\($0)" } ?? h
     }
+
+    static let unreachableBody = #"{"error":"The box is not answering"}"#
 
     /// Opens the door, on the port it had before when that is free; returns the port.
     func start(preferring preferred: UInt16?) async throws -> UInt16 {
@@ -58,6 +63,9 @@ final class Relay: @unchecked Sendable {
         }
     }
 
+    /// The port of the open door.
+    var doorPort: UInt16? { queue.sync { listener?.port?.rawValue } }
+
     /// iOS closes the door while the app is in the background.
     var isOpen: Bool { queue.sync { listener?.state == .ready } }
 
@@ -75,7 +83,11 @@ final class Relay: @unchecked Sendable {
         tcp.noDelay = true
         tcp.connectionTimeout = 8
         let box = NWConnection(host: host, port: port, using: NWParameters(tls: nil, tcp: tcp))
-        let pipe = Pipe(client: client, box: box, rewriter: RequestRewriter(local: "127.0.0.1:\(local)", target: target, secret: secret))
+        let pipe = Pipe(client: client, box: box, rewriter: RequestRewriter(local: "127.0.0.1:\(local)", target: target, secret: secret)) { [weak self] up in
+            guard let self, reachable != up else { return }
+            reachable = up
+            onReach?(up)
+        }
         let id = ObjectIdentifier(pipe)
         pipes[id] = pipe
         pipe.start(on: queue) { [weak self] in self?.pipes[id] = nil }
@@ -101,8 +113,9 @@ private final class Pipe {
     /// The first bytes of the answer to an upgrade.
     private var start = Data()
     private var onClose: () -> Void = {}
+    private let reach: (Bool) -> Void
 
-    init(client: NWConnection, box: NWConnection, rewriter: RequestRewriter) { (self.client, self.box, self.rewriter) = (client, box, rewriter) }
+    init(client: NWConnection, box: NWConnection, rewriter: RequestRewriter, reach: @escaping (Bool) -> Void) { (self.client, self.box, self.rewriter, self.reach) = (client, box, rewriter, reach) }
 
     func start(on queue: DispatchQueue, onClose: @escaping () -> Void) {
         self.onClose = onClose
@@ -143,6 +156,7 @@ private final class Pipe {
             guard !closed else { return }
             let last = complete || error != nil
             guard let data, !data.isEmpty else { if error != nil { boxLost() } else if last { finish() } else { fromBox() }; return }
+            if !answered { reach(true) }
             answered = true
             if rewriter.waiting, !judge(data) { close(); return }
             client.send(content: data, completion: .contentProcessed { [self] e in
@@ -162,14 +176,21 @@ private final class Pipe {
         return true
     }
 
-    private func answer(_ status: String) {
+    private func answer(_ status: String, body: String = "", headers: String = "") {
         guard !closed, !ending else { return }
         ending = true
-        client.send(content: Data("HTTP/1.1 \(status)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8), completion: .contentProcessed { [self] _ in finish() })
+        let type = body.isEmpty ? "" : "Content-Type: application/json\r\n"
+        client.send(content: Data("HTTP/1.1 \(status)\r\n\(type)\(headers)Content-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)".utf8), completion: .contentProcessed { [self] _ in finish() })
     }
 
     /// The box went away: said when it had not begun to answer, else the answer just ends.
-    private func boxLost() { if answered { if !ending { close() } } else { answer("502 Bad Gateway") } }
+    /// It stays a 502, never a 503: the page reads a 503 of a sign-in as "the box is locked". The page shows the `error` of the body
+    /// instead of the status text, and the header is for the app, which shows its own banner (`Relay.onReach`).
+    private func boxLost() {
+        if answered { if !ending { close() }; return }
+        reach(false)
+        answer("502 Bad Gateway", body: Relay.unreachableBody, headers: "X-SkyCtl-Relay: box-unreachable\r\nCache-Control: no-store\r\n")
+    }
 
     /// Ends the web view's side after what was sent has arrived.
     private func finish() {
