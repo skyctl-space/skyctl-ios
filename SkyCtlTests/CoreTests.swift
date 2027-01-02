@@ -320,7 +320,8 @@ final class WarmUp: NSObject, WKNavigationDelegate, @unchecked Sendable {
 }
 
 final class Heard: @unchecked Sendable {
-    private let lock = NSLock(); private var items: [String] = []
+    private let lock = NSLock(); private var items: [String] = []; private var kept: [NWConnection] = []
+    func keep(_ c: NWConnection) { lock.withLock { kept.append(c) } }
     func add(_ s: String) { lock.withLock { items.append(s) } }
     var all: [String] { lock.withLock { items } }
 }
@@ -329,13 +330,20 @@ final class Heard: @unchecked Sendable {
 @MainActor
 final class PageTests: XCTestCase {
     /// Opens a page that holds `script`, lets it run, and returns what the app wanted to open outside.
-    private func run(_ script: String, pings: Heard? = nil, then: (BoxSession) async throws -> Void) async throws {
+    /// `docs` hears of every load of the page itself; `holdFirstPage`: the box takes the first request for the page and says nothing (a load that stays "loading").
+    private func run(_ script: String, pings: Heard? = nil, docs: Heard? = nil, holdFirstPage: Bool = false, then: (BoxSession) async throws -> Void) async throws {
         let server = try NWListener(using: .tcp, on: .any)
+        let held = Heard()
         server.newConnectionHandler = { c in
             c.start(queue: .global())
             c.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { d, _, _, _ in
                 let path = String(decoding: d ?? Data(), as: UTF8.self).split(separator: " ").dropFirst().first ?? ""
                 if path.hasPrefix("/ping") { pings?.add(String(path)) }
+                if path == "/" {
+                    docs?.add("/")
+                    // the connection is kept and never answered
+                    if holdFirstPage, docs?.all.count == 1 { held.keep(c); return }
+                }
                 let (type, body) = path == "/api/hello" ? ("application/json", #"{"box_id":"b_t","name":"T"}"#) : ("text/html", "<!doctype html><title>page</title><script>\(script)</script>")
                 c.send(content: Data("HTTP/1.1 200 OK\r\nContent-Type: \(type)\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)".utf8), contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in })
             }
@@ -437,6 +445,48 @@ final class PageTests: XCTestCase {
             try await until(timeout: .seconds(30), "a new relay") { (s.relay?.doorPort).map { $0 != oldPort } ?? false }
             try await Task.sleep(for: .seconds(1))
             XCTAssertEqual(strangers.all, [], "the page reached the other app")
+        }
+    }
+
+    /// The owner's first open on a real iPhone: the box stayed "loading" until he went back and opened it again.
+    func testAFirstLoadThatStaysLoadingIsAskedAgainByItself() async throws {
+        BoxSession.loadGrace = .seconds(1)
+        defer { BoxSession.loadGrace = .seconds(12) }
+        let docs = Heard()
+        try await run("", docs: docs, holdFirstPage: true) { s in
+            XCTAssertEqual(s.web?.title, "page")
+            XCTAssertGreaterThanOrEqual(docs.all.count, 2, "the page was asked for again")
+        }
+    }
+
+    /// The owner's switch away and back: the door was dead, the page dimmed with "did not answer" and stayed so.
+    func testAPageWhoseDoorDiedInTheBackgroundIsRebuiltAndLoadedOnce() async throws {
+        let docs = Heard(), pings = Heard()
+        try await run("setInterval(() => fetch('/ping?' + Date.now()).catch(() => {}), 100)", pings: pings, docs: docs) { s in
+            try await until(timeout: .seconds(30), "pings") { pings.all.count >= 3 }
+            XCTAssertEqual(docs.all.count, 1)
+            let door = try XCTUnwrap(s.relay?.doorPort)
+            s.pause()
+            s.relay!.stop()
+            s.resumed()
+            try await until(timeout: .seconds(30), "the page to be loaded again") { docs.all.count == 2 }
+            XCTAssertEqual(s.relay?.doorPort, door, "the page's origin stays")
+            let n = pings.all.count
+            try await until(timeout: .seconds(30), "the page to ask again") { pings.all.count > n + 2 }
+            try await Task.sleep(for: .seconds(1))
+            XCTAssertEqual(docs.all.count, 2, "once")
+        }
+    }
+
+    func testAQuickLookAwayLeavesTheWorkingPageAlone() async throws {
+        let docs = Heard(), pings = Heard()
+        try await run("setInterval(() => fetch('/ping?' + Date.now()).catch(() => {}), 100)", pings: pings, docs: docs) { s in
+            try await until(timeout: .seconds(30), "pings") { pings.all.count >= 3 }
+            s.pause()
+            s.resumed()
+            let n = pings.all.count
+            try await until(timeout: .seconds(30), "the page to ask again") { pings.all.count > n + 2 }
+            XCTAssertEqual(docs.all.count, 1, "not loaded again")
         }
     }
 

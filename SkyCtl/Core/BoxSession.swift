@@ -42,6 +42,17 @@ final class BoxSession: NSObject, ObservableObject {
     private var watch: Task<Void, Never>?
     /// The page's own document came back as "box not answering": it has to be loaded again when the box is back.
     private var documentLost = false
+    /// The page has finished a load since it was asked for (by `open` or by a watch).
+    private var loaded = false
+    private var loadWatch: Task<Void, Never>?
+    private var stuckRounds = 0
+    /// In the background since; the relay's door and the page are looked at when the app comes back.
+    private var gated = false
+    private var pausedAt: Date?
+    /// How long a page may take to finish loading before it is asked for again, and how long the app may be away before its page is loaded once more.
+    /// (Variables for the tests.)
+    nonisolated(unsafe) static var loadGrace = Duration.seconds(12)
+    nonisolated(unsafe) static var awayLimit = TimeInterval(10)
     /// Asked once: a "No" is kept, by box and address, and forgotten with the box.
     private var declined: [String] { Declined.urls(of: boxID) }
     private var work: Task<Void, Never>?
@@ -57,6 +68,8 @@ final class BoxSession: NSObject, ObservableObject {
         boxDown = false
         documentLost = false
         crashes = CrashCount()
+        loadWatch?.cancel()
+        gated = false
         phase = .connecting
         closePage()
         work = Task {
@@ -110,6 +123,43 @@ final class BoxSession: NSObject, ObservableObject {
         if let pairing, var c = URLComponents(url: target, resolvingAgainstBaseURL: false) { c.percentEncodedFragment = pairing; first = c.url ?? target }
         pairing = nil // a pairing code works once
         w.load(URLRequest(url: first))
+        watchLoad(w)
+    }
+
+    /// A first load that stays "loading" (seen on a real iPhone): asked for again once, then the whole connection is made again, and after three rounds
+    /// the page says so. It is the person's tap that is saved: they had to go back and open the box again.
+    private func watchLoad(_ w: WKWebView) {
+        loadWatch?.cancel()
+        loaded = false
+        loadWatch = Task { [weak self] in
+            for round in 0..<2 {
+                try? await Task.sleep(for: Self.loadGrace)
+                // while the app is away or a question is open nothing is stuck
+                while let me = self, !Task.isCancelled, me.gated || me.question != nil { try? await Task.sleep(for: .milliseconds(500)) }
+                guard let self, !Task.isCancelled, w === self.web, !self.loaded, let page = self.page else { return }
+                if round == 0 { w.load(URLRequest(url: page)) }
+                else if stuckRounds < 2 { stuckRounds += 1; connect() }
+                else if case .open(let a) = phase { closePage(); phase = .failed([Failure(url: a.url, reason: String(localized: "The page did not load."))]) }
+            }
+        }
+    }
+
+    /// The page once more, from where it is (or from its address when it never got anywhere), and watched.
+    private func loadAgain(_ w: WKWebView) {
+        if w.url != nil { w.reload() } else if let page { w.load(URLRequest(url: page)) }
+        watchLoad(w)
+    }
+
+    /// Does the page's own path to the box work: the same request it makes, with its cookies, through the relay?
+    private func healthy(_ w: WKWebView) async -> Bool {
+        let js = "try { const r = await fetch('/api/hello', { cache: 'no-store' }); return r.ok } catch { return false }"
+        return await withTaskGroup(of: Bool.self) { g in
+            g.addTask { @MainActor in ((try? await w.callAsyncJavaScript(js, contentWorld: .defaultClient)) as? Bool) ?? false }
+            g.addTask { try? await Task.sleep(for: .seconds(4)); return false }
+            let first = await g.next() ?? false
+            g.cancelAll()
+            return first
+        }
     }
 
     /// Rules that block every request of the page. Compiled once.
@@ -121,21 +171,33 @@ final class BoxSession: NSObject, ObservableObject {
     /// cookies of 127.0.0.1 (they do not know ports), so it must not send a thing until the door is ours again: every request is blocked from here
     /// to `resumed()`. (A web view cannot be paused; a request that is blocked fails at once and the page tries again by itself.)
     func pause() {
-        guard relay != nil, let w = web, let gate else { return }
-        w.configuration.userContentController.add(gate)
+        guard let w = web else { return }
+        gated = true
+        pausedAt = .now
+        if relay != nil, let gate { w.configuration.userContentController.add(gate) }
     }
 
-    /// Back from the background: opens the relay's door again if iOS closed it, and only then lets the page send requests. A door that cannot be
-    /// opened on its own port (somebody else has it) means a new relay on a new port and the page loaded again from there.
+    /// Back from the background. The relay's door is asked, not believed (a listener that iOS closed can still look ready): if it does not answer it
+    /// is opened again, on its own port; only then does the page send requests again. A door that cannot be had on its own port (somebody else has it)
+    /// means a new relay on a new port and the page loaded from there. A page that was away long, or whose door was rebuilt, or that cannot reach the
+    /// box, is loaded once again: what the owner saw on a real iPhone was a dimmed page with "did not answer" notices that never went.
     func resumed() {
-        guard case .open(let a) = phase, let r = relay, let w = web else { return }
+        guard gated, case .open(let a) = phase, let w = web else { return }
+        let away = pausedAt.map { Date.now.timeIntervalSince($0) } ?? 0
         Task {
-            if !r.isOpen {
+            var rebuilt = false
+            if let r = relay, !(await r.answers()) {
+                r.stop()
                 let port = try? await r.start(preferring: a.relayPort ?? page?.port.map(UInt16.init))
                 if port == nil || port.map(Int.init) != page?.port { connect(); return }
+                rebuilt = true
             }
             guard w === web else { return }
             if let gate { w.configuration.userContentController.remove(gate) }
+            gated = false
+            var again = rebuilt || away > Self.awayLimit
+            if !again { again = await !healthy(w) }
+            if again, w === web { loadAgain(w) }
         }
     }
 
@@ -165,7 +227,7 @@ final class BoxSession: NSObject, ObservableObject {
     /// The banner's button: ask the box again now.
     func retry() { documentLost = false; web?.reload() }
 
-    func close() { work?.cancel(); watch?.cancel(); watch = nil; closePage() }
+    func close() { loadWatch?.cancel(); work?.cancel(); watch?.cancel(); watch = nil; closePage() }
 
     private func closePage() {
         if case .running(let d, _) = download { d.cancel(); download = nil }
@@ -204,6 +266,8 @@ final class BoxSession: NSObject, ObservableObject {
 extension BoxSession: WKNavigationDelegate, WKUIDelegate {
     func webView(_ w: WKWebView, didFinish n: WKNavigation!) {
         guard let u = w.url, isOurs(u) else { return }
+        loaded = true
+        stuckRounds = 0
         Task { try? await Task.sleep(for: .seconds(4)); await lookForOtherAddresses(in: w) }
         #if DEBUG
         // `-probe <file>` (a path, on a device inside the app's own folder) runs Spike/probe.js in the page and writes what it measured

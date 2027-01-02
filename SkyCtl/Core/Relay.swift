@@ -66,6 +66,24 @@ final class Relay: @unchecked Sendable {
     /// The port of the open door.
     var doorPort: UInt16? { queue.sync { listener?.port?.rawValue } }
 
+    /// Does the door take a connection? (`isOpen` is what the listener says; after the background it can be out of date.)
+    func answers() async -> Bool {
+        guard let p = doorPort, let port = NWEndpoint.Port(rawValue: p) else { return false }
+        let c = NWConnection(host: .ipv4(.loopback), port: port, using: .tcp)
+        return await withCheckedContinuation { k in
+            let once = Once(k)
+            c.stateUpdateHandler = { s in
+                switch s {
+                case .ready: once.end(true); c.cancel()
+                case .failed, .waiting, .cancelled: once.end(false); c.cancel()
+                default: break
+                }
+            }
+            c.start(queue: queue)
+            queue.asyncAfter(deadline: .now() + 1.5) { once.end(false); c.cancel() }
+        }
+    }
+
     /// iOS closes the door while the app is in the background.
     var isOpen: Bool { queue.sync { listener?.state == .ready } }
 
@@ -92,6 +110,13 @@ final class Relay: @unchecked Sendable {
         pipes[id] = pipe
         pipe.start(on: queue) { [weak self] in self?.pipes[id] = nil }
     }
+}
+
+/// The answer to `answers`, given once. Only touched on the relay's queue.
+private final class Once: @unchecked Sendable {
+    private var done: CheckedContinuation<Bool, Never>?
+    init(_ done: CheckedContinuation<Bool, Never>) { self.done = done }
+    func end(_ v: Bool) { done?.resume(returning: v); done = nil }
 }
 
 /// The answer to `start`, given once. Only touched on the relay's queue.
